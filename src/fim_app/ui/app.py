@@ -148,6 +148,11 @@ class FIMDashboard:
         self._last_files_findings: list[IntegrityFinding] | None = None
         self._last_files_diff_count: int | None = None
         self._active_alert: tk.Toplevel | None = None
+        self._active_alert_after_id: str | None = None
+        self._active_alert_frame: tk.Frame | None = None
+        self._active_alert_header: tk.Label | None = None
+        self._active_alert_title: tk.Label | None = None
+        self._active_alert_message: tk.Label | None = None
         self._closing = False
         self._poll_after_id: str | None = None
         self._pending_after_ids: set[str] = set()
@@ -1141,6 +1146,28 @@ class FIMDashboard:
             if alert is not None:
                 self._show_alert(alert.title, alert.message, alert.severity)
 
+    def _close_active_alert(self, expected_popup: tk.Toplevel | None = None) -> None:
+        popup = self._active_alert
+        if popup is None or (expected_popup is not None and popup is not expected_popup):
+            return
+        after_id = self._active_alert_after_id
+        self._active_alert_after_id = None
+        self._active_alert = None
+        self._active_alert_frame = None
+        self._active_alert_header = None
+        self._active_alert_title = None
+        self._active_alert_message = None
+        if after_id is not None:
+            try:
+                popup.after_cancel(after_id)
+            except tk.TclError:
+                pass
+        try:
+            if popup.winfo_exists():
+                popup.destroy()
+        except tk.TclError:
+            pass
+
     def _show_alert(self, title: str, message: str, severity: str) -> None:
         if self._closing:
             return
@@ -1149,17 +1176,39 @@ class FIMDashboard:
                 return
         except tk.TclError:
             return
-        if self._active_alert is not None:
-            try:
-                if self._active_alert.winfo_exists():
-                    self._active_alert.destroy()
-            except tk.TclError:
-                pass
         palette = {
             "KRITIK": ("#3b1e2b", "#ff7188"),
             "YUQORI": ("#39271e", "#ffad78"),
         }
         background, accent = palette.get(severity, ("#1d2d43", self.ACCENT))
+
+        popup = self._active_alert
+        if popup is not None:
+            try:
+                if popup.winfo_exists():
+                    popup.configure(bg=background)
+                    if self._active_alert_frame is not None:
+                        self._active_alert_frame.configure(bg=background)
+                    if self._active_alert_header is not None:
+                        self._active_alert_header.configure(
+                            text=f"{self._risk_label(severity)} XAVF",
+                            bg=background, fg=accent,
+                        )
+                    if self._active_alert_title is not None:
+                        self._active_alert_title.configure(text=title, bg=background)
+                    if self._active_alert_message is not None:
+                        self._active_alert_message.configure(text=message, bg=background)
+                    if self._active_alert_after_id is not None:
+                        popup.after_cancel(self._active_alert_after_id)
+                    self._active_alert_after_id = popup.after(
+                        8000, lambda current=popup: self._close_active_alert(current),
+                    )
+                    popup.lift()
+                    popup.attributes("-topmost", True)
+                    return
+            except tk.TclError:
+                self._close_active_alert(popup)
+
         popup = tk.Toplevel(self.root)
         self._active_alert = popup
         popup.title("Xavfsizlik ogohlantirishi")
@@ -1167,18 +1216,34 @@ class FIMDashboard:
         popup.resizable(False, False)
         popup.transient(self.root)
         popup.attributes("-topmost", True)
+        popup.protocol("WM_DELETE_WINDOW", self._close_active_alert)
         frame = tk.Frame(popup, bg=background, padx=20, pady=16)
+        self._active_alert_frame = frame
         frame.pack(fill="both", expand=True)
-        tk.Label(frame, text=f"{self._risk_label(severity)} XAVF", bg=background, fg=accent, font=("Segoe UI Semibold", 10)).pack(anchor="w")
-        tk.Label(frame, text=title, bg=background, fg=self.TEXT, font=("Segoe UI Semibold", 12)).pack(anchor="w", pady=(5, 7))
-        tk.Label(frame, text=message, bg=background, fg=self.MUTED, font=("Segoe UI", 9), justify="left", wraplength=420).pack(anchor="w")
-        ttk.Button(frame, text="Yopish", command=popup.destroy).pack(anchor="e", pady=(12, 0))
+        self._active_alert_header = tk.Label(
+            frame, text=f"{self._risk_label(severity)} XAVF", bg=background,
+            fg=accent, font=("Segoe UI Semibold", 10),
+        )
+        self._active_alert_header.pack(anchor="w")
+        self._active_alert_title = tk.Label(
+            frame, text=title, bg=background, fg=self.TEXT,
+            font=("Segoe UI Semibold", 12),
+        )
+        self._active_alert_title.pack(anchor="w", pady=(5, 7))
+        self._active_alert_message = tk.Label(
+            frame, text=message, bg=background, fg=self.MUTED,
+            font=("Segoe UI", 9), justify="left", wraplength=420,
+        )
+        self._active_alert_message.pack(anchor="w")
+        ttk.Button(frame, text="Yopish", command=self._close_active_alert).pack(anchor="e", pady=(12, 0))
         popup.update_idletasks()
         width = popup.winfo_width()
         x = self.root.winfo_rootx() + max(20, self.root.winfo_width() - width - 28)
         y = self.root.winfo_rooty() + 70
         popup.geometry(f"+{x}+{y}")
-        popup.after(8000, lambda: popup.destroy() if popup.winfo_exists() else None)
+        self._active_alert_after_id = popup.after(
+            8000, lambda current=popup: self._close_active_alert(current),
+        )
 
     def _refresh_events(self) -> None:
         for item in self.table.get_children():
@@ -2656,13 +2721,7 @@ class FIMDashboard:
             except tk.TclError:
                 pass
         self._pending_after_ids.clear()
-        if self._active_alert is not None:
-            try:
-                if self._active_alert.winfo_exists():
-                    self._active_alert.destroy()
-            except tk.TclError:
-                pass
-            self._active_alert = None
+        self._close_active_alert()
         # Oyna yopilganda mustaqil Windows worker ham xavfsiz to‘xtash signalini oladi.
         # Worker STOP_FILE ni ko‘rib, observer'ni finally blokida yopadi.
         try:
