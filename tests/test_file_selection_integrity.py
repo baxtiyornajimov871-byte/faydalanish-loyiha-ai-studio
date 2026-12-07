@@ -941,6 +941,8 @@ def test_ui_restores_actual_folder_case_and_preserves_missing_saved_scope(tmp_pa
     class FakeVar:
         def __init__(self) -> None:
             self.value = ""
+        def get(self) -> str:
+            return self.value
         def set(self, value: str) -> None:
             self.value = value
 
@@ -955,6 +957,7 @@ def test_ui_restores_actual_folder_case_and_preserves_missing_saved_scope(tmp_pa
     dashboard.database = db
     dashboard.folder = FakeVar()
     dashboard.status = FakeVar()
+    dashboard.root = object()
     dashboard._safe_after = lambda _delay, callback: callback()
     dashboard._selection_mode = "files"
     dashboard._selected_files = ["stale-file"]
@@ -975,6 +978,7 @@ def test_ui_restores_actual_folder_case_and_preserves_missing_saved_scope(tmp_pa
     dashboard_missing.database = db
     dashboard_missing.folder = FakeVar()
     dashboard_missing.status = FakeVar()
+    dashboard_missing.root = object()
     dashboard_missing._safe_after = lambda _delay, callback: callback()
     dashboard_missing._selection_mode = "files"
     dashboard_missing._selected_files = ["stale-file"]
@@ -992,6 +996,8 @@ def test_legacy_lowercase_folder_metadata_remains_hmac_valid_and_restores_disk_c
     class FakeVar:
         def __init__(self) -> None:
             self.value = ""
+        def get(self) -> str:
+            return self.value
         def set(self, value: str) -> None:
             self.value = value
 
@@ -1003,7 +1009,7 @@ def test_legacy_lowercase_folder_metadata_remains_hmac_valid_and_restores_disk_c
     db.replace_baseline([_file_record(item)], root=watched)
 
     # Old release stored normcase(root); emulate that signed legacy context.
-    legacy_root = str(watched.resolve()).lower()
+    legacy_root = os.path.normcase(str(watched.resolve()))
     with db._connect() as connection:
         records = db._records(connection)
         legacy_signature = db.integrity.sign_value(records, context={"root": legacy_root})
