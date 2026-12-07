@@ -4,6 +4,7 @@ from __future__ import annotations
 import getpass
 import os
 import socket
+import sys
 import threading
 import time
 import tkinter as tk
@@ -76,6 +77,18 @@ def _format_size(num_bytes: int) -> str:
     return f"{int(num_bytes)} B"
 
 
+def _asset_path(filename: str) -> Path:
+    """Find bundled assets in source and PyInstaller layouts."""
+    module_root = Path(__file__).resolve().parents[1]
+    bundle_root = Path(getattr(sys, "_MEIPASS", module_root.parent))
+    candidates = (
+        bundle_root / "fim_app" / "assets" / filename,
+        bundle_root / "src" / "fim_app" / "assets" / filename,
+        module_root / "assets" / filename,
+    )
+    return next((path for path in candidates if path.is_file()), candidates[-1])
+
+
 class FIMDashboard:
     BG = Palette.BG
     PANEL = Palette.PANEL
@@ -105,6 +118,22 @@ class FIMDashboard:
         self.root.minsize(min_w, min_h)
         self.root.configure(bg=self.BG)
 
+        # Window/taskbar branding: failures must never prevent application startup.
+        self._window_icon_photo: tk.PhotoImage | None = None
+        try:
+            self.root.iconbitmap(default=str(_asset_path("integrex.ico")))
+        except (tk.TclError, OSError):
+            pass
+        try:
+            self._window_icon_photo = tk.PhotoImage(
+                file=str(_asset_path("integrex_logo.png")),
+                master=self.root,
+            )
+            self.root.iconphoto(True, self._window_icon_photo)
+        except (tk.TclError, OSError):
+            self._window_icon_photo = None
+
+        self._header_logo_photo: tk.PhotoImage | None = None
         self.folder = tk.StringVar(value="")
         self.status = tk.StringVar(value="Tayyor — kuzatish uchun fayl yoki jild tanlang")
         self._selection_mode: str = "folder"
@@ -189,27 +218,29 @@ class FIMDashboard:
         brand = tk.Frame(header, bg=self.BG)
         brand.pack(side="left", anchor="center")
 
-        logo = tk.Canvas(
-            brand,
-            width=34,
-            height=34,
-            bg=self.BG,
-            highlightthickness=0,
-            bd=0,
-        )
-        logo.pack(side="left", padx=(0, 10))
-        logo.create_polygon(
-            5, 0, 29, 0, 34, 5, 34, 29, 29, 34, 5, 34, 0, 29, 0, 5,
-            smooth=True,
-            splinesteps=24,
-            fill="#0f2e2c",
-            outline="#2dd4bf",
-            width=1,
-        )
-        logo.create_text(
-            17, 17, text="I", fill="#ffffff",
-            font=("Segoe UI Semibold", 19),
-        )
+        try:
+            logo_source = tk.PhotoImage(
+                file=str(_asset_path("integrex_logo.png")),
+                master=self.root,
+            )
+            logo_scale = max(
+                1,
+                round(max(logo_source.width(), logo_source.height()) / 36),
+            )
+            self._header_logo_photo = (
+                logo_source.subsample(logo_scale, logo_scale)
+                if logo_scale > 1
+                else logo_source
+            )
+            tk.Label(
+                brand,
+                image=self._header_logo_photo,
+                bg=self.BG,
+                bd=0,
+                highlightthickness=0,
+            ).pack(side="left", padx=(0, 10))
+        except (tk.TclError, OSError):
+            self._header_logo_photo = None
 
         name_block = tk.Frame(brand, bg=self.BG)
         name_block.pack(side="left", anchor="w")
