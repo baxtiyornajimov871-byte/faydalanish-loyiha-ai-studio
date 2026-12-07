@@ -2501,6 +2501,27 @@ class FIMDashboard:
             except tk.TclError:
                 pass
             self._active_alert = None
+        # Oyna yopilganda mustaqil Windows worker ham xavfsiz to‘xtash signalini oladi.
+        # Worker STOP_FILE ni ko‘rib, observer'ni finally blokida yopadi.
+        try:
+            worker_active, _worker_pid = background_worker_status()
+            if worker_active:
+                stopped, stop_message = stop_background_worker()
+                if not stopped:
+                    messagebox.showwarning(
+                        "Fon kuzatuvini to‘xtatish",
+                        f"Fon jarayoniga to‘xtash buyrug‘i yetkazilmadi: {stop_message}",
+                        parent=self.root,
+                    )
+        except Exception as exc:
+            try:
+                messagebox.showwarning(
+                    "Fon kuzatuvini to‘xtatish",
+                    f"Fon jarayoni holatini tekshirib bo‘lmadi: {exc}",
+                    parent=self.root,
+                )
+            except tk.TclError:
+                pass
         self._stop_monitor()
         self.root.destroy()
 
