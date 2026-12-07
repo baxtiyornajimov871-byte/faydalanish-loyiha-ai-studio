@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 import hashlib
 import sqlite3
 import threading
@@ -7,7 +8,7 @@ import pytest
 
 from fim_app.security.baseline import BaselineIntegrity
 from fim_app.storage.database import Database
-from fim_app.core.monitor import FileMonitor
+from fim_app.core.monitor import FileMonitor, _Handler
 
 
 def test_delete_event_does_not_erase_trusted_baseline(tmp_path: Path) -> None:
@@ -38,6 +39,59 @@ def test_move_event_preserves_source_baseline(tmp_path: Path) -> None:
     assert database.get_baseline(str(source.resolve())) is not None
     assert database.verify_baseline_integrity()
     assert database.get_events(1)[0]["event_type"] == "MOVED"
+    monitor.stop()
+
+
+
+
+def test_file_delete_handler_queues_debounced_confirmation(tmp_path: Path, monkeypatch) -> None:
+    monitor = FileMonitor(tmp_path)
+    queued = []
+    deleted = []
+    monkeypatch.setattr(monitor, "_queue", lambda event_type, path, delay=None: queued.append((event_type, path)))
+    monkeypatch.setattr(monitor, "_deleted", lambda path: deleted.append(path))
+    handler = _Handler(monitor)
+    target = tmp_path / "report.txt"
+    handler.on_deleted(SimpleNamespace(is_directory=False, src_path=str(target)))
+    assert queued == [("DELETED", str(target))]
+    assert deleted == []
+    monitor.stop()
+
+
+def test_move_cancels_pending_source_timer_and_marks_recent_move(tmp_path: Path) -> None:
+    source = tmp_path / "source.txt"
+    destination = tmp_path / "destination.txt"
+    source.write_text("content", encoding="utf-8")
+    destination.write_text("content", encoding="utf-8")
+    monitor = FileMonitor(tmp_path)
+    monitor._queue("MODIFIED", str(source), delay=60)
+    source_key = str(source.resolve())
+    assert source_key in monitor._timers
+    monitor._moved(str(source), str(destination))
+    assert source_key not in monitor._timers
+    assert monitor._norm_key(source) in monitor._recent_moves
+    monitor.stop()
+
+
+def test_confirm_missing_requeues_when_file_reappears(tmp_path: Path, monkeypatch) -> None:
+    target = tmp_path / "atomic-save.txt"
+    target.write_text("replacement", encoding="utf-8")
+    monitor = FileMonitor(tmp_path, debounce_seconds=0.1)
+    queued = []
+    monkeypatch.setattr(monitor, "_queue", lambda event_type, path, delay=None: queued.append((event_type, path)))
+    monitor._confirm_missing(str(target), threading.Event())
+    assert queued == [("MODIFIED", str(target))]
+    monitor.stop()
+
+
+def test_confirm_missing_suppresses_recent_move_source(tmp_path: Path) -> None:
+    target = tmp_path / "moved-away.txt"
+    monitor = FileMonitor(tmp_path, debounce_seconds=0.1)
+    monitor._recent_moves[monitor._norm_key(target)] = __import__("time").monotonic()
+    recorded = []
+    monitor.callback = recorded.append
+    monitor._confirm_missing(str(target), threading.Event())
+    assert not any(event["event_type"] == "DELETED" for event in recorded)
     monitor.stop()
 
 
