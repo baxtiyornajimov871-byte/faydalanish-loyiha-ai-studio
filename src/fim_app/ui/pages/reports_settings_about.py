@@ -9,20 +9,27 @@ import tkinter as tk
 from tkinter import ttk
 
 from fim_app.config.settings import APP_NAME, APP_VERSION, legacy_data_home
-from fim_app.ui.theme import Palette, create_card_panel, create_metric_card, create_page_header
+from fim_app.ui.theme import (
+    Palette,
+    create_card_panel,
+    create_metric_card,
+    create_page_header,
+    create_scrollable_page,
+)
 
 
 def build_reports_page(app, parent: tk.Frame) -> None:
+    content = create_scrollable_page(parent)
     create_page_header(
-        parent,
+        content,
         "07 / TAHLIL VA EKSPORT",
         "Hisobotlar",
         "SQLite nazorat jurnali va etalon bazasidan real vaqtda hisoblangan xavf statistikasi hamda CSV hisobot eksporti.",
         badge_text="REPORTEXPORTER · UTF-8 CSV",
     )
 
-    cards = tk.Frame(parent, bg=Palette.BG)
-    cards.pack(fill="x", pady=(0, 14))
+    cards = tk.Frame(content, bg=Palette.BG)
+    cards.pack(fill="x", pady=(0, 12))
     for col in range(4):
         cards.grid_columnconfigure(col, weight=1, uniform="rep_metric")
     app.rep_card_baseline = create_metric_card(cards, "ETALON FAYLLARI", "0", "Kuzatuv ostidagi obyektlar", Palette.ACCENT, 0)
@@ -30,28 +37,29 @@ def build_reports_page(app, parent: tk.Frame) -> None:
     app.rep_card_critical = create_metric_card(cards, "JIDDIY VA YUQORI", "0", "Tezkor tahlil talab qiladi", Palette.RED, 2)
     app.rep_card_other = create_metric_card(cards, "O‘RTA VA PAST", "0", "Odatiy va retry hodisalar", Palette.YELLOW, 3)
 
-    ctrl_outer, ctrl = create_card_panel(parent, padding_x=16, padding_y=12)
+    ctrl_outer, ctrl = create_card_panel(content, padding_x=14, padding_y=12)
     ctrl_outer.pack(fill="x", pady=(0, 12))
     row = tk.Frame(ctrl, bg=Palette.PANEL)
     row.pack(fill="x")
     ttk.Button(
         row, text="CSV hisobotini eksport qilish (Ctrl+E)", style="Accent.TButton",
         command=app._export,
-    ).pack(side="left", padx=(0, 10))
-    ttk.Button(row, text="Statistikani yangilash", command=app._refresh_reports_page).pack(side="left")
-    tk.Label(
-        row, text="Eksport: UTF-8 BOM CSV · o‘zbekcha ustunlar · formula injection himoyasi",
-        bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 8),
-    ).pack(side="right")
+    ).pack(side="left", padx=(0, 8))
+    ttk.Button(row, text="Statistikani yangilash (F5)", command=app._refresh_reports_page).pack(side="left")
+    note = tk.Label(
+        ctrl, text="Eksport: UTF-8 BOM CSV · o‘zbekcha ustunlar · formula injection himoyasi",
+        bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 8), anchor="w", justify="left",
+    )
+    note.pack(fill="x", pady=(6, 0))
 
-    body = tk.Frame(parent, bg=Palette.BG)
+    body = tk.Frame(content, bg=Palette.BG)
     body.pack(fill="both", expand=True)
     body.grid_columnconfigure(0, weight=3)
     body.grid_columnconfigure(1, weight=2)
     body.grid_rowconfigure(0, weight=1)
 
     tbl_outer, tbl_inner = create_card_panel(body, padding_x=14, padding_y=12)
-    tbl_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+    tbl_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
     tk.Label(
         tbl_inner, text="HODISA TURLARI KESIMIDAGI HAQIQIY STATISTIKA", bg=Palette.PANEL, fg=Palette.TEXT,
         font=("Segoe UI Semibold", 10),
@@ -59,19 +67,21 @@ def build_reports_page(app, parent: tk.Frame) -> None:
     wrap = tk.Frame(tbl_inner, bg=Palette.PANEL)
     wrap.pack(fill="both", expand=True)
     cols = ("event_type", "risk", "count", "latest")
-    app.reports_table = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse")
+    app.reports_table = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse", height=8)
     for col, title, width in (
-        ("event_type", "HODISA TURI", 240),
-        ("risk", "XAVF DARAJASI", 110),
-        ("count", "SONI", 80),
-        ("latest", "OXIRGI QAYD", 160),
+        ("event_type", "HODISA TURI", 210),
+        ("risk", "XAVF DARAJASI", 105),
+        ("count", "SONI", 75),
+        ("latest", "OXIRGI QAYD", 145),
     ):
         app.reports_table.heading(col, text=title)
-        app.reports_table.column(col, width=width, minwidth=70, anchor="w", stretch=(col == "event_type"))
+        app.reports_table.column(col, width=width, minwidth=65, anchor="w", stretch=(col == "event_type"))
     y_scr = ttk.Scrollbar(wrap, orient="vertical", command=app.reports_table.yview)
-    app.reports_table.configure(yscrollcommand=y_scr.set)
+    x_scr = ttk.Scrollbar(wrap, orient="horizontal", command=app.reports_table.xview)
+    app.reports_table.configure(yscrollcommand=y_scr.set, xscrollcommand=x_scr.set)
     app.reports_table.grid(row=0, column=0, sticky="nsew")
     y_scr.grid(row=0, column=1, sticky="ns")
+    x_scr.grid(row=1, column=0, sticky="ew")
     wrap.grid_rowconfigure(0, weight=1)
     wrap.grid_columnconfigure(0, weight=1)
 
@@ -86,26 +96,27 @@ def build_reports_page(app, parent: tk.Frame) -> None:
 
 
 def build_settings_page(app, parent: tk.Frame) -> None:
+    content = create_scrollable_page(parent)
     create_page_header(
-        parent,
+        content,
         "08 / TIZIM SOZLAMALARI",
         "Sozlamalar",
         "Monitoring parametrlari, ogohlantirish chegaralari, Windows avtomatik boshlash vazifasi va haqiqiy saqlash manzillari.",
         badge_text="%LOCALAPPDATA%\\Integrex",
     )
 
-    body = tk.Frame(parent, bg=Palette.BG)
+    body = tk.Frame(content, bg=Palette.BG)
     body.pack(fill="both", expand=True)
     body.grid_columnconfigure(0, weight=1)
     body.grid_columnconfigure(1, weight=1)
     body.grid_rowconfigure(0, weight=1)
 
-    left_outer, left = create_card_panel(body, padding_x=16, padding_y=14)
-    left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+    left_outer, left = create_card_panel(body, padding_x=14, padding_y=12)
+    left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
     tk.Label(
         left, text="KUZATUV VA INTERFEYS SOZLAMALARI", bg=Palette.PANEL, fg=Palette.TEXT,
         font=("Segoe UI Semibold", 10),
-    ).pack(anchor="w", pady=(0, 12))
+    ).pack(anchor="w", pady=(0, 10))
 
     app.pref_debounce = tk.StringVar(value=str(app.preferences.debounce_seconds))
     app.pref_cooldown = tk.StringVar(value=str(app.preferences.alert_cooldown_seconds))
@@ -121,40 +132,46 @@ def build_settings_page(app, parent: tk.Frame) -> None:
     ]
     for label_text, var, choices in fields:
         row = tk.Frame(left, bg=Palette.PANEL)
-        row.pack(fill="x", pady=6)
-        tk.Label(row, text=label_text, bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 4))
+        row.pack(fill="x", pady=5)
+        tk.Label(row, text=label_text, bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 3))
         combo = ttk.Combobox(row, textvariable=var, values=choices)
         combo.pack(fill="x")
 
-    ttk.Checkbutton(
+    popup_chk = ttk.Checkbutton(
         left,
         text="JIDDIY va YUQORI hodisalar uchun qalqib chiquvchi ogohlantirishlarni ko‘rsatish",
         variable=app.pref_popup_enabled,
-    ).pack(anchor="w", pady=(10, 14))
+    )
+    popup_chk.pack(anchor="w", pady=(8, 12))
 
     btn_row = tk.Frame(left, bg=Palette.PANEL)
-    btn_row.pack(fill="x", pady=(4, 0))
+    btn_row.pack(fill="x", pady=(2, 0))
     ttk.Button(btn_row, text="Sozlamalarni saqlash", style="Accent.TButton", command=app._save_preferences_action).pack(side="left", padx=(0, 8))
     ttk.Button(btn_row, text="Standart holatga qaytarish", command=app._reset_preferences_action).pack(side="left")
 
-    right_outer, right = create_card_panel(body, padding_x=16, padding_y=14)
+    right_outer, right = create_card_panel(body, padding_x=14, padding_y=12)
     right_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
     tk.Label(
         right, text="WINDOWS AVTOMATIK BOSHLASH VA SAQLASH MANZILLARI", bg=Palette.PANEL, fg=Palette.TEXT,
         font=("Segoe UI Semibold", 10),
-    ).pack(anchor="w", pady=(0, 12))
+    ).pack(anchor="w", pady=(0, 10))
 
     auto_box = tk.Frame(right, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
-    auto_box.pack(fill="x", pady=(0, 12))
-    tk.Label(
+    auto_box.pack(fill="x", pady=(0, 10))
+    auto_desc = tk.Label(
         auto_box,
         text="Windows Task Scheduler («FIM Fon Kuzatuvi») — foydalanuvchi tizimga kirganida fon kuzatuvini ishga tushiradi:",
-        bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9), wraplength=420, justify="left",
-    ).pack(anchor="w", padx=12, pady=(10, 8))
+        bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9), wraplength=360, justify="left",
+    )
+    auto_desc.pack(anchor="w", fill="x", padx=12, pady=(8, 6))
+    auto_box.bind(
+        "<Configure>",
+        lambda e, lbl=auto_desc: lbl.configure(wraplength=max(220, e.width - 24)),
+    )
     auto_btns = tk.Frame(auto_box, bg=Palette.CARD)
-    auto_btns.pack(fill="x", padx=12, pady=(0, 10))
-    ttk.Button(auto_btns, text="Windows bilan avtomatik boshlash +", command=app._install_autostart).pack(side="left", padx=(0, 8))
-    ttk.Button(auto_btns, text="Avtomatik boshlashni o‘chirish", command=app._remove_autostart).pack(side="left")
+    auto_btns.pack(fill="x", padx=12, pady=(0, 8))
+    ttk.Button(auto_btns, text="Avtomatik boshlash +", command=app._install_autostart).pack(side="left", padx=(0, 8))
+    ttk.Button(auto_btns, text="O‘chirish", command=app._remove_autostart).pack(side="left")
 
     paths_frame = tk.Frame(right, bg=Palette.PANEL)
     paths_frame.pack(fill="both", expand=True)
@@ -168,33 +185,38 @@ def build_settings_page(app, parent: tk.Frame) -> None:
         ("worker_log", "Fon kuzatuvi jurnali"),
     ):
         card = tk.Frame(paths_frame, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
-        card.pack(fill="x", pady=4)
+        card.pack(fill="x", pady=3)
         tk.Label(card, text=title, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(
-            anchor="w", padx=10, pady=(6, 1)
+            anchor="w", padx=10, pady=(5, 1)
         )
-        lbl = tk.Label(card, text="—", bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8), wraplength=440, justify="left")
-        lbl.pack(anchor="w", padx=10, pady=(0, 6))
+        lbl = tk.Label(card, text="—", bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8), wraplength=360, justify="left")
+        lbl.pack(anchor="w", fill="x", padx=10, pady=(0, 5))
+        card.bind(
+            "<Configure>",
+            lambda e, target_lbl=lbl: target_lbl.configure(wraplength=max(220, e.width - 20)),
+        )
         app.settings_path_labels[key] = lbl
 
 
 def build_about_page(app, parent: tk.Frame) -> None:
+    content = create_scrollable_page(parent)
     create_page_header(
-        parent,
+        content,
         "09 / MAHSULOT VA TIZIM MA’LUMOTI",
         "Dastur haqida",
         "Integrex (FIM) versiyasi, joriy kompyuter muhiti, qo‘llanilayotgan himoya mexanizmlari va foydalanish qo‘llanmasi.",
         badge_text=f"v{APP_VERSION}",
     )
 
-    top = tk.Frame(parent, bg=Palette.BG)
-    top.pack(fill="x", pady=(0, 14))
+    top = tk.Frame(content, bg=Palette.BG)
+    top.pack(fill="x", pady=(0, 12))
     top.grid_columnconfigure(0, weight=1)
     top.grid_columnconfigure(1, weight=1)
 
-    info_outer, info = create_card_panel(top, padding_x=16, padding_y=14)
-    info_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-    tk.Label(info, text="INTEGRIX (FIM)", bg=Palette.PANEL, fg=Palette.ACCENT, font=("Segoe UI Semibold", 16)).pack(anchor="w")
-    tk.Label(info, text=APP_NAME, bg=Palette.PANEL, fg=Palette.TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 10))
+    info_outer, info = create_card_panel(top, padding_x=14, padding_y=12)
+    info_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    tk.Label(info, text="INTEGRIX (FIM)", bg=Palette.PANEL, fg=Palette.ACCENT, font=("Segoe UI Semibold", 15)).pack(anchor="w")
+    tk.Label(info, text=APP_NAME, bg=Palette.PANEL, fg=Palette.TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 8))
     for k, v in (
         ("Versiya", APP_VERSION),
         ("Platforma", "Windows 10 / 11 (Tkinter/ttk)"),
@@ -205,12 +227,12 @@ def build_about_page(app, parent: tk.Frame) -> None:
     ):
         row = tk.Frame(info, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
         row.pack(fill="x", pady=3)
-        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=6)
-        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=10, pady=6)
+        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=5)
+        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=10, pady=5)
 
-    sys_outer, sys_card = create_card_panel(top, padding_x=16, padding_y=14)
+    sys_outer, sys_card = create_card_panel(top, padding_x=14, padding_y=12)
     sys_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
-    tk.Label(sys_card, text="QURILMA VA SAQLASH MUHITI", bg=Palette.PANEL, fg=Palette.TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 10))
+    tk.Label(sys_card, text="QURILMA VA SAQLASH MUHITI", bg=Palette.PANEL, fg=Palette.TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 8))
     try:
         user_name = getpass.getuser()
     except Exception:
@@ -229,16 +251,16 @@ def build_about_page(app, parent: tk.Frame) -> None:
     ):
         row = tk.Frame(sys_card, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
         row.pack(fill="x", pady=3)
-        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=6)
-        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8)).pack(side="right", padx=10, pady=6)
+        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=5)
+        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8)).pack(side="right", padx=10, pady=5)
 
-    bottom_outer, bottom = create_card_panel(parent, padding_x=16, padding_y=14)
+    bottom_outer, bottom = create_card_panel(content, padding_x=14, padding_y=12)
     bottom_outer.pack(fill="both", expand=True)
     tk.Label(
         bottom, text="HUJJATLAR VA TEZKOR YORDAM", bg=Palette.PANEL, fg=Palette.TEXT,
         font=("Segoe UI Semibold", 10),
-    ).pack(anchor="w", pady=(0, 8))
-    tk.Label(
+    ).pack(anchor="w", pady=(0, 6))
+    about_desc = tk.Label(
         bottom,
         text=(
             "Integrex tanlangan jildlardagi fayllar yaxlitligini SHA-256 xeshlari orqali nazorat qiladi, "
@@ -246,8 +268,13 @@ def build_about_page(app, parent: tk.Frame) -> None:
             "foydalanuvchi roziligi bilan qayta tiklash imkonini beradi. Dastur zararli dasturlarni avtomatik "
             "bloklamaydi; u aniq audit va tiklash vositasidir."
         ),
-        bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 9), wraplength=920, justify="left",
-    ).pack(anchor="w", pady=(0, 12))
+        bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 9), wraplength=740, justify="left",
+    )
+    about_desc.pack(anchor="w", fill="x", pady=(0, 10))
+    bottom.bind(
+        "<Configure>",
+        lambda e: about_desc.configure(wraplength=max(320, e.width - 28)),
+    )
     btns = tk.Frame(bottom, bg=Palette.PANEL)
     btns.pack(fill="x")
     ttk.Button(btns, text="Foydalanish qo‘llanmasini ochish (F1)", style="Accent.TButton", command=app._show_help).pack(side="left", padx=(0, 8))

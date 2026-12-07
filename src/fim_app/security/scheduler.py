@@ -22,9 +22,9 @@ def _validated_directory(directory: str | Path) -> Path:
 
 
 def install_logon_task(directory: str | Path) -> tuple[bool, str]:
-    """Joriy foydalanuvçi tizimga kirganda FIM worker'ini işga tuşiradi."""
+    """Joriy foydalanuvchi tizimga kirganda FIM worker'ini ishga tushiradi."""
     if os.name != "nt":
-        return False, "Windows vazifalar rejalaştirgiçi bilan boğlaniş faqat Windows tizimida mavjud."
+        return False, "Windows vazifalar rejalashtirgichi bilan bog‘lanish faqat Windows tizimida mavjud."
     try:
         target = _validated_directory(directory)
         project_root = Path(__file__).resolve().parents[3]
@@ -36,40 +36,45 @@ def install_logon_task(directory: str | Path) -> tuple[bool, str]:
             pythonw = python.with_name("pythonw.exe")
             executable = pythonw if pythonw.exists() else python
             action = f'"{executable}" "{entry}" --fon-kuzatuvi "{target}"'
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         # Avvalgi inglizcha nomdagi vazifa qolib ketmasligi uchun uni yangisini
         # yaratishdan oldin imkon qadar olib tashlaymiz.
         subprocess.run(
             ["schtasks.exe", "/Delete", "/TN", LEGACY_TASK_NAME, "/F"],
             capture_output=True, text=True, check=False, timeout=30,
+            creationflags=flags,
         )
         result = subprocess.run(
             ["schtasks.exe", "/Create", "/TN", TASK_NAME, "/SC", "ONLOGON",
              "/TR", action, "/RL", "LIMITED", "/F"],
             capture_output=True, text=True, check=False, timeout=30,
+            creationflags=flags,
         )
     except subprocess.TimeoutExpired:
-        return False, "Windows vazifalar rejalaştirgiçi 30 soniyada javob bermadi; vazifa holatini tekşiring."
+        return False, "Windows vazifalar rejalashtirgichi 30 soniyada javob bermadi; vazifa holatini tekshiring."
     except (OSError, ValueError) as exc:
-        return False, f"Avtomatik boşlaşni sozlab bölmadi: {exc}"
+        return False, f"Avtomatik boshlashni sozlab bo‘lmadi: {exc}"
     if result.returncode:
         return False, result.stderr.strip() or result.stdout.strip() or "Vazifa yaratilmadi."
-    return True, "Windows tizimiga kirilganda FIM fon kuzatuvini boşlaydigan vazifa yaratildi."
+    return True, "Windows tizimiga kirilganda FIM fon kuzatuvini boshlaydigan vazifa yaratildi."
 
 
 def remove_logon_task() -> tuple[bool, str]:
     if os.name != "nt":
-        return False, "Windows vazifalar rejalaştirgiçi bilan boğlaniş faqat Windows tizimida mavjud."
+        return False, "Windows vazifalar rejalashtirgichi bilan bog‘lanish faqat Windows tizimida mavjud."
     try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         results = []
         for task_name in (TASK_NAME, LEGACY_TASK_NAME):
             results.append(subprocess.run(
                 ["schtasks.exe", "/Delete", "/TN", task_name, "/F"],
                 capture_output=True, text=True, check=False, timeout=30,
+                creationflags=flags,
             ))
     except subprocess.TimeoutExpired:
-        return False, "Windows vazifalar rejalaştirgiçi 30 soniyada javob bermadi; vazifa holatini tekşiring."
+        return False, "Windows vazifalar rejalashtirgichi 30 soniyada javob bermadi; vazifa holatini tekshiring."
     except OSError as exc:
-        return False, f"Avtomatik boşlaş vazifasini öçirib bölmadi: {exc}"
+        return False, f"Avtomatik boshlash vazifasini o‘chirib bo‘lmadi: {exc}"
     if all(result.returncode for result in results):
-        return False, "Avtomatik boşlaş vazifasi topilmadi yoki öçirilmadi."
-    return True, "Avtomatik boşlaş vazifasi öçirildi."
+        return False, "Avtomatik boshlash vazifasi topilmadi yoki o‘chirilmadi."
+    return True, "Avtomatik boshlash vazifasi o‘chirildi."

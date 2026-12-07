@@ -80,16 +80,19 @@ class Database:
         if not user:
             raise PermissionError("Windows foydalanuvçisi aniqlanmadi; ma'lumotlar bazasiga kiriş ruxsatlari örnatilmadi.")
         account = f"{domain}\\{user}" if domain else user
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         subprocess.run(
             ["icacls", str(self.database_path.parent), "/inheritance:r", "/grant:r",
              f"{account}:(OI)(CI)(F)", "*S-1-5-18:(OI)(CI)(F)"],
             check=True, capture_output=True, text=True,
+            creationflags=flags,
         )
         if self.database_path.exists():
             subprocess.run(
                 ["icacls", str(self.database_path), "/inheritance:r", "/grant:r",
                  f"{account}:(F)", "*S-1-5-18:(F)"],
                 check=True, capture_output=True, text=True,
+                creationflags=flags,
             )
 
     def initialize(self) -> None:

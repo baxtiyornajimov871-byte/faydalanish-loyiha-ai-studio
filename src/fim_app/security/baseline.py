@@ -73,7 +73,8 @@ def _restrict_acl(path: Path) -> None:
     subprocess.run(
         ["icacls", str(path), "/inheritance:r", "/grant:r",
          f"{username}:(F)", "*S-1-5-18:(F)"],
-        check=True, capture_output=True, text=True
+        check=True, capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
 

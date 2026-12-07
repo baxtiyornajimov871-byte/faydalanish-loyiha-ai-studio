@@ -50,7 +50,7 @@ from fim_app.ui.pages import (
     build_security_page,
     build_settings_page,
 )
-from fim_app.ui.theme import Palette, configure_styles
+from fim_app.ui.theme import Palette, configure_styles, enable_windows_dpi_awareness
 
 
 def _format_size(num_bytes: int) -> str:
@@ -76,10 +76,19 @@ class FIMDashboard:
         self.database = database
         self.preferences_path = self.database.database_path.parent / "ui_settings.json"
         self.preferences: AppPreferences = load_preferences(self.preferences_path)
+        enable_windows_dpi_awareness()
         self.root = tk.Tk()
         self.root.title("Integrex (FIM) — Fayl yaxlitligi nazorati")
-        self.root.geometry("1400x900")
-        self.root.minsize(1100, 720)
+        screen_w = max(800, int(self.root.winfo_screenwidth() or 1366))
+        screen_h = max(600, int(self.root.winfo_screenheight() or 768))
+        target_w = min(1400, max(940, int(screen_w * 0.90)))
+        target_h = min(900, max(620, int(screen_h * 0.88)))
+        min_w = min(940, max(760, int(screen_w * 0.68)))
+        min_h = min(620, max(500, int(screen_h * 0.70)))
+        pos_x = max(0, (screen_w - target_w) // 2)
+        pos_y = max(0, (screen_h - target_h) // 2)
+        self.root.geometry(f"{target_w}x{target_h}+{pos_x}+{pos_y}")
+        self.root.minsize(min_w, min_h)
         self.root.configure(bg=self.BG)
 
         self.folder = tk.StringVar(value="")
@@ -90,6 +99,8 @@ class FIMDashboard:
         self._event_rows: dict[int, dict[str, object]] = {}
         self._baseline_rows_cache: list[dict[str, object]] = []
         self._active_alert: tk.Toplevel | None = None
+        self._closing = False
+        self._poll_after_id: str | None = None
         self.background_status = tk.StringVar(value="Fon kuzatuvi: tekshirilmoqda")
         self._background_was_active = False
         self._background_stop_requested = False
@@ -107,102 +118,137 @@ class FIMDashboard:
         self._refresh_all_views()
         self.show_screen("dashboard")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.after(1200, self._poll_background_status)
+        self._poll_after_id = self.root.after(1200, self._poll_background_status)
+
+    def _safe_after(self, delay_ms: int, callback) -> None:
+        if self._closing:
+            return
+        try:
+            if self.root.winfo_exists():
+                self.root.after(delay_ms, callback)
+        except (tk.TclError, RuntimeError):
+            return
 
     def _build_layout(self) -> None:
         shell = tk.Frame(self.root, bg=self.BG)
-        shell.pack(fill="both", expand=True, padx=18, pady=16)
+        shell.pack(fill="both", expand=True, padx=14, pady=12)
 
         # Top header bar
         header = tk.Frame(shell, bg=self.BG)
-        header.pack(fill="x", pady=(0, 14))
+        header.pack(fill="x", pady=(0, 10))
         brand = tk.Frame(header, bg=self.BG)
         brand.pack(side="left", fill="y")
-        mark = tk.Frame(brand, bg="#123b38", width=44, height=44)
-        mark.pack(side="left", padx=(0, 12))
+        mark = tk.Frame(brand, bg="#123b38", width=40, height=40)
+        mark.pack(side="left", padx=(0, 10))
         mark.pack_propagate(False)
-        tk.Label(mark, text="I", bg="#123b38", fg=self.ACCENT, font=("Segoe UI Semibold", 22)).pack(expand=True)
+        tk.Label(mark, text="I", bg="#123b38", fg=self.ACCENT, font=("Segoe UI Semibold", 20)).pack(expand=True)
         name_block = tk.Frame(brand, bg=self.BG)
         name_block.pack(side="left", anchor="w")
         tk.Label(
             name_block, text="INTEGRIX  ·  FAYL YAXLITLIGI NAZORATI", bg=self.BG, fg=self.TEXT,
-            font=("Segoe UI Semibold", 16),
+            font=("Segoe UI Semibold", 15),
         ).pack(anchor="w")
         tk.Label(
             name_block, text=f"SHA-256 · HMAC-SHA256 · Windows DPAPI · v{APP_VERSION}",
-            bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9),
-        ).pack(anchor="w", pady=(2, 0))
+            bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8),
+        ).pack(anchor="w", pady=(1, 0))
 
         top_right = tk.Frame(header, bg=self.BG)
         top_right.pack(side="right", anchor="center")
         env_text = "●  WINDOWS MUHITI" if os.name == "nt" else "●  ISH MUHITI"
-        tk.Label(top_right, text=env_text, bg=self.BG, fg=self.ACCENT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=(12, 0))
+        tk.Label(top_right, text=env_text, bg=self.BG, fg=self.ACCENT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=(10, 0))
         tk.Label(
             top_right, text="MAHALLIY HIMOYA", bg=self.PANEL_ALT, fg=self.MUTED,
-            padx=12, pady=6, font=("Segoe UI Semibold", 8),
+            padx=10, pady=5, font=("Segoe UI Semibold", 8),
         ).pack(side="right")
 
         help_area = tk.Frame(top_right, bg=self.BG)
-        help_area.pack(side="right", padx=(0, 10))
+        help_area.pack(side="right", padx=(0, 8))
         help_circle = tk.Canvas(
-            help_area, width=38, height=38, bg=self.BG,
+            help_area, width=34, height=34, bg=self.BG,
             highlightthickness=0, cursor="hand2", takefocus=True,
         )
         help_circle.pack(side="left")
-        help_shape = help_circle.create_oval(2, 2, 36, 36, fill=self.PANEL_ALT, outline=self.BORDER, width=1)
-        help_circle.create_text(19, 18, text="?", fill=self.ACCENT, font=("Segoe UI Semibold", 16))
+        help_shape = help_circle.create_oval(2, 2, 32, 32, fill=self.PANEL_ALT, outline=self.BORDER, width=1)
+        help_circle.create_text(17, 16, text="?", fill=self.ACCENT, font=("Segoe UI Semibold", 14))
         help_circle.bind("<Button-1>", lambda _event: self._show_help())
         help_circle.bind("<Return>", lambda _event: self._show_help())
         help_circle.bind("<space>", lambda _event: self._show_help())
         help_circle.bind("<Enter>", lambda _event: help_circle.itemconfigure(help_shape, fill="#1d344b"))
         help_circle.bind("<Leave>", lambda _event: help_circle.itemconfigure(help_shape, fill=self.PANEL_ALT))
-        tk.Label(help_area, text="Yordam · F1", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8)).pack(side="left", padx=(5, 0))
+        tk.Label(help_area, text="Yordam · F1", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
 
-        # Main split: fixed sidebar + responsive screen container
+        # Main split: adaptive sidebar + responsive screen container
         workspace = tk.Frame(
             shell, bg=self.BG, highlightbackground=self.BORDER, highlightthickness=1,
         )
         workspace.pack(fill="both", expand=True)
-        workspace.grid_columnconfigure(0, weight=0, minsize=236)
+        workspace.grid_columnconfigure(0, weight=0, minsize=222)
         workspace.grid_columnconfigure(1, weight=1)
         workspace.grid_rowconfigure(0, weight=1)
 
-        sidebar = tk.Frame(workspace, bg=Palette.SIDEBAR, width=236)
+        sidebar = tk.Frame(workspace, bg=Palette.SIDEBAR, width=222)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
+        sidebar.grid_rowconfigure(0, weight=1)
+        sidebar.grid_columnconfigure(0, weight=1)
+
+        nav_canvas = tk.Canvas(sidebar, bg=Palette.SIDEBAR, highlightthickness=0, bd=0)
+        nav_scroll = ttk.Scrollbar(sidebar, orient="vertical", command=nav_canvas.yview)
+        nav_canvas.configure(yscrollcommand=nav_scroll.set)
+        nav_canvas.grid(row=0, column=0, sticky="nsew")
+        nav_scroll.grid(row=0, column=1, sticky="ns")
+        nav_scroll.grid_remove()
+
+        nav_inner = tk.Frame(nav_canvas, bg=Palette.SIDEBAR)
+        nav_win = nav_canvas.create_window((0, 0), window=nav_inner, anchor="nw")
+
+        def _sync_nav(_event=None) -> None:
+            nw = max(nav_canvas.winfo_width(), 1)
+            nh = max(nav_canvas.winfo_height(), 1)
+            req = max(nav_inner.winfo_reqheight(), 1)
+            nav_canvas.itemconfigure(nav_win, width=nw, height=max(nh, req))
+            nav_canvas.configure(scrollregion=(0, 0, nw, max(nh, req)))
+            if req > nh + 2:
+                nav_scroll.grid()
+            else:
+                nav_scroll.grid_remove()
+
+        nav_canvas.bind("<Configure>", _sync_nav)
+        nav_inner.bind("<Configure>", _sync_nav)
 
         tk.Frame(workspace, bg=self.BORDER, width=1).grid(row=0, column=0, sticky="nse")
 
-        nav_inner = tk.Frame(sidebar, bg=Palette.SIDEBAR)
-        nav_inner.pack(fill="both", expand=True, padx=10, pady=12)
+        nav_pad = tk.Frame(nav_inner, bg=Palette.SIDEBAR)
+        nav_pad.pack(fill="both", expand=True, padx=8, pady=10)
 
         tk.Label(
-            nav_inner, text="INTEGRIX NAVIGATSIYASI", bg=Palette.SIDEBAR, fg=Palette.DIM,
+            nav_pad, text="INTEGRIX NAVIGATSIYASI", bg=Palette.SIDEBAR, fg=Palette.DIM,
             font=("Segoe UI Semibold", 8),
-        ).pack(anchor="w", padx=8, pady=(2, 8))
+        ).pack(anchor="w", padx=8, pady=(2, 6))
 
         current_group = None
         for index, (key, group, icon, label) in enumerate(NAV_ITEMS, start=1):
             if group != current_group:
                 current_group = group
                 tk.Label(
-                    nav_inner, text=group, bg=Palette.SIDEBAR, fg=Palette.DIM,
+                    nav_pad, text=group, bg=Palette.SIDEBAR, fg=Palette.DIM,
                     font=("Segoe UI Semibold", 8),
-                ).pack(anchor="w", padx=8, pady=(10, 4))
-            btn_row = tk.Frame(nav_inner, bg=Palette.SIDEBAR, cursor="hand2")
-            btn_row.pack(fill="x", pady=2)
+                ).pack(anchor="w", padx=8, pady=(8, 3))
+            btn_row = tk.Frame(nav_pad, bg=Palette.SIDEBAR, cursor="hand2")
+            btn_row.pack(fill="x", pady=1)
             bar = tk.Frame(btn_row, bg=Palette.SIDEBAR, width=3)
             bar.pack(side="left", fill="y")
             ico_lbl = tk.Label(
                 btn_row, text=icon, bg=Palette.SIDEBAR, fg=self.MUTED,
                 width=2, font=("Segoe UI", 10),
             )
-            ico_lbl.pack(side="left", padx=(8, 6), pady=8)
+            ico_lbl.pack(side="left", padx=(6, 4), pady=7)
             txt_lbl = tk.Label(
                 btn_row, text=f"{index}. {label}", bg=Palette.SIDEBAR, fg=self.TEXT,
                 font=("Segoe UI Semibold", 9), anchor="w",
             )
-            txt_lbl.pack(side="left", fill="x", expand=True, pady=8, padx=(0, 8))
+            txt_lbl.pack(side="left", fill="x", expand=True, pady=7, padx=(0, 6))
             for widget in (btn_row, bar, ico_lbl, txt_lbl):
                 widget.bind("<Button-1>", lambda _e, target=key: self.show_screen(target))
                 widget.bind("<Enter>", lambda _e, target=key: self._on_nav_hover(target, True))
@@ -210,22 +256,22 @@ class FIMDashboard:
             self._nav_buttons[key] = (btn_row, bar, ico_lbl, txt_lbl)
 
         side_info = tk.Frame(
-            nav_inner, bg=Palette.PANEL, highlightbackground=self.BORDER, highlightthickness=1,
+            nav_pad, bg=Palette.PANEL, highlightbackground=self.BORDER, highlightthickness=1,
         )
-        side_info.pack(side="bottom", fill="x", pady=(12, 0))
+        side_info.pack(side="bottom", fill="x", pady=(10, 0))
         tk.Label(
             side_info, text="Tezkor o‘tish: Alt+1..9", bg=Palette.PANEL, fg=self.ACCENT,
             font=("Segoe UI Semibold", 8),
-        ).pack(anchor="w", padx=10, pady=(8, 2))
+        ).pack(anchor="w", padx=8, pady=(6, 2))
         tk.Label(
             side_info,
             text=f"Saqlash jildi:\n{self.database.database_path.parent}",
             bg=Palette.PANEL, fg=self.MUTED, font=("Segoe UI", 8),
-            justify="left", wraplength=192,
-        ).pack(anchor="w", padx=10, pady=(0, 8))
+            justify="left", wraplength=184,
+        ).pack(anchor="w", padx=8, pady=(0, 6))
 
         self.page_container = tk.Frame(workspace, bg=self.BG)
-        self.page_container.grid(row=0, column=1, sticky="nsew", padx=18, pady=16)
+        self.page_container.grid(row=0, column=1, sticky="nsew", padx=14, pady=12)
         self.page_container.grid_rowconfigure(0, weight=1)
         self.page_container.grid_columnconfigure(0, weight=1)
 
@@ -248,16 +294,20 @@ class FIMDashboard:
 
         # Bottom status strip
         footer = tk.Frame(shell, bg=self.BG)
-        footer.pack(fill="x", pady=(10, 0))
+        footer.pack(fill="x", pady=(8, 0))
         self.status_dot = tk.Label(footer, text="●", bg=self.BG, fg=self.ACCENT, font=("Segoe UI", 9))
-        self.status_dot.pack(side="left", padx=(1, 7))
-        tk.Label(footer, textvariable=self.status, bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
+        self.status_dot.pack(side="left", padx=(1, 6))
+        status_lbl = tk.Label(
+            footer, textvariable=self.status, bg=self.BG, fg=self.MUTED,
+            font=("Segoe UI", 9), anchor="w",
+        )
+        status_lbl.pack(side="left", fill="x", expand=True)
         self.background_status_label = tk.Label(
             footer, textvariable=self.background_status, bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8),
         )
-        self.background_status_label.pack(side="left", padx=(18, 0))
+        self.background_status_label.pack(side="left", padx=(12, 12))
         tk.Label(
-            footer, text=f"INTEGRIX  •  FIM  •  v{APP_VERSION}",
+            footer, text=f"INTEGRIX · v{APP_VERSION}",
             bg=self.BG, fg=Palette.DIM, font=("Segoe UI Semibold", 8),
         ).pack(side="right")
 
@@ -401,7 +451,7 @@ class FIMDashboard:
             )
 
     def _choose_folder(self) -> None:
-        selected = filedialog.askdirectory(title="Kuzatiladigan jildni tanlang")
+        selected = filedialog.askdirectory(title="Kuzatiladigan jildni tanlang", parent=self.root)
         if not selected:
             return
         current = self.folder.get().strip()
@@ -433,18 +483,18 @@ class FIMDashboard:
     def _scan_baseline(self) -> None:
         folder = self.folder.get().strip()
         if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.")
+            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
             return
         warning = protected_path_warning(folder)
         if warning:
-            messagebox.showwarning("Administrator ruxsati kerak", warning)
+            messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
             return
         accessible, access_error = check_directory_access(folder)
         if not accessible:
-            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.")
+            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
             return
         if not self.database.verify_event_integrity():
-            messagebox.showerror("Nazorat jurnali ishonchsiz", "Nazorat jurnali yaxlitligi tasdiqlanmadi. Avval jurnal muammosini hal qiling.")
+            messagebox.showerror("Nazorat jurnali ishonchsiz", "Nazorat jurnali yaxlitligi tasdiqlanmadi. Avval jurnal muammosini hal qiling.", parent=self.root)
             return
         try:
             existing_count = self.database.count_baseline()
@@ -499,9 +549,9 @@ class FIMDashboard:
                     )
                 except Exception as audit_error:
                     audit_warning = str(audit_error)
-                self.root.after(0, lambda warning=audit_warning: self._scan_done(len(records), len(errors), warning))
+                self._safe_after(0, lambda warning=audit_warning: self._scan_done(len(records), len(errors), warning))
             except Exception as exc:
-                self.root.after(0, lambda error=str(exc): self._show_error(error))
+                self._safe_after(0, lambda error=str(exc): self._show_error(error))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -524,15 +574,15 @@ class FIMDashboard:
     def _start_monitor(self) -> None:
         folder = self.folder.get().strip()
         if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.")
+            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
             return
         warning = protected_path_warning(folder)
         if warning:
-            messagebox.showwarning("Administrator ruxsati kerak", warning)
+            messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
             return
         accessible, access_error = check_directory_access(folder)
         if not accessible:
-            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.")
+            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
             return
         try:
             if self.monitor:
@@ -540,7 +590,7 @@ class FIMDashboard:
             self.monitor = FileMonitor(
                 folder,
                 self.database,
-                callback=lambda event: self.root.after(0, self._on_event, event),
+                callback=lambda event: self._safe_after(0, lambda ev=event: self._on_event(ev)),
                 debounce_seconds=self.preferences.debounce_seconds,
             )
             self.monitor.start()
@@ -646,14 +696,13 @@ class FIMDashboard:
 
         self._event_rows = {}
         query = self.event_search.get().strip().lower() if hasattr(self, "event_search") else ""
-        if query in {"hodisani izlash...", "hodisani izlaş..."}:
+        if query == "hodisani izlash...":
             query = ""
         selected_risk_label = self.risk_filter.get() if hasattr(self, "risk_filter") else "Barcha darajalar"
         selected_risk = {
             "JIDDIY": "KRITIK",
             "YUQORI": "YUQORI",
             "O‘RTA": "O'RTA",
-            "ÖRTA": "O'RTA",
             "PAST": "PAST",
             "ANIQLANMAGAN": "NOMA'LUM",
         }.get(selected_risk_label, selected_risk_label)
@@ -667,7 +716,6 @@ class FIMDashboard:
                 "KRITIK": "critical",
                 "YUQORI": "high",
                 "O'RTA": "medium",
-                "ÖRTA": "medium",
                 "PAST": "low",
             }.get(risk, "unknown")
             unsigned_suffix = " [ESKI YOZUV, IMZOSIZ]" if event.get("integrity_status") == "Eski yozuv — imzosiz" else ""
@@ -683,7 +731,7 @@ class FIMDashboard:
             if hasattr(self, "monitor_table") and idx < 60:
                 self.monitor_table.insert("", "end", values=(created_at, event_type_label, risk_label, path, digest), tags=(risk_tag,))
 
-            if selected_risk not in {"Barcha darajalar", "Barça darajalar"} and risk != selected_risk:
+            if selected_risk != "Barcha darajalar" and risk != selected_risk:
                 continue
             searchable = " ".join((
                 str(created_at), str(event_type), str(event_type_label),
@@ -848,7 +896,7 @@ class FIMDashboard:
     def _restore_selected_event(self) -> None:
         selection = self.table.selection()
         if not selection:
-            messagebox.showinfo("Hodisa tanlanmagan", "Tiklash uchun nazorat jadvalidan hodisani tanlang.")
+            messagebox.showinfo("Hodisa tanlanmagan", "Tiklash uchun nazorat jadvalidan hodisani tanlang.", parent=self.root)
             return
         values = self.table.item(selection[0], "values")
         if not values or values[2] == "HODISA TOPILMADI":
@@ -859,13 +907,14 @@ class FIMDashboard:
             return
         event = self._event_rows.get(event_id)
         if not event:
-            messagebox.showwarning("Hodisa topilmadi", "Jadvalni qayta yuklang va hodisani yana tanlang.")
+            messagebox.showwarning("Hodisa topilmadi", "Jadvalni qayta yuklang va hodisani yana tanlang.", parent=self.root)
             return
         event_type = str(event.get("event_type") or "")
         if event_type not in {"MODIFIED", "DELETED", "MOVED"}:
             messagebox.showwarning(
                 "Tiklash mumkin emas",
                 "Faqat o‘zgartirilgan, o‘chirilgan yoki ko‘chirilgan faylni tiklash mumkin.",
+                parent=self.root,
             )
             return
         self._restore_baseline_path(
@@ -889,16 +938,16 @@ class FIMDashboard:
         old_digest = str((baseline or {}).get("sha256") or "")
         folder = self.folder.get().strip() or (self._get_stored_baseline_root() or "")
         if not path or not old_digest or not folder:
-            messagebox.showwarning("Etalon ma’lumoti yetarli emas", "Oldingi xesh yoki kuzatiladigan jild aniqlanmadi.")
+            messagebox.showwarning("Etalon ma’lumoti yetarli emas", "Oldingi xesh yoki kuzatiladigan jild aniqlanmadi.", parent=self.root)
             return
         if not self.database.verify_baseline_root(folder):
-            messagebox.showwarning("Jild mos emas", "Tanlangan jild ushbu etalon bilan mos emas.")
+            messagebox.showwarning("Jild mos emas", "Tanlangan jild ushbu etalon bilan mos emas.", parent=self.root)
             return
         if not self.database.verify_event_integrity():
-            messagebox.showerror("Nazorat jurnali ishonchsiz", "Tiklash taqiqlandi: avval nazorat jurnalining HMAC yaxlitligini tekshirish zarur.")
+            messagebox.showerror("Nazorat jurnali ishonchsiz", "Tiklash taqiqlandi: avval nazorat jurnalining HMAC yaxlitligini tekshirish zarur.", parent=self.root)
             return
         if not self.backup_store.has_snapshot(old_digest):
-            messagebox.showerror("Zaxira nusxasi topilmadi", "Ushbu etalon uchun tekshirilgan zaxira nusxasi mavjud emas.")
+            messagebox.showerror("Zaxira nusxasi topilmadi", "Ushbu etalon uchun tekshirilgan zaxira nusxasi mavjud emas.", parent=self.root)
             return
         confirmed = messagebox.askyesno(
             "Faylni tiklashga rozilik bering",
@@ -1067,7 +1116,7 @@ class FIMDashboard:
                 )
                 self.status.set(f"Disk bilan solishtirish yakunlandi: {len(rows)} ta fayldan {diff_count} tasida farq topildi")
 
-            self.root.after(0, finish)
+            self._safe_after(0, finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1262,7 +1311,7 @@ class FIMDashboard:
                 )
                 self.status.set(f"Zaxira tekshiruvi tugadi: {len(digests)} ta nusxadan {bad_count} ta xato")
 
-            self.root.after(0, finish)
+            self._safe_after(0, finish)
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1483,10 +1532,12 @@ class FIMDashboard:
             self.background_status_label.config(fg=Palette.YELLOW)
             self.mon_card_bg.config(text="Noma’lum", fg=Palette.YELLOW)
             self.status.set(f"Fon holatini tekshirishda xato: {exc}")
+        if self._closing:
+            return
         try:
             if self.root.winfo_exists():
-                self.root.after(3000, self._poll_background_status)
-        except tk.TclError:
+                self._poll_after_id = self.root.after(3000, self._poll_background_status)
+        except (tk.TclError, RuntimeError):
             return
 
     def _update_metrics(self) -> None:
@@ -1532,7 +1583,7 @@ class FIMDashboard:
                 fg=self.ACCENT if key_ok else self.RED,
             )
             self.dashboard_layer_labels["baseline_root"].config(
-                text=Path(root_path).name if root_path else "Belgilanmagan",
+                text=(Path(root_path).name or root_path) if root_path else "Belgilanmagan",
                 fg=self.TEXT if root_path else self.MUTED,
             )
             self.dashboard_layer_labels["backup_count"].config(
@@ -1580,6 +1631,7 @@ class FIMDashboard:
         source = filedialog.askopenfilename(
             title="Tekshiriladigan himoyalangan zaxira arxivini tanlang",
             filetypes=[("FIM himoyalangan zaxirasi", "*.fimbackup")],
+            parent=self.root,
         )
         if not source:
             return
@@ -1609,6 +1661,7 @@ class FIMDashboard:
             defaultextension=".fimbackup",
             filetypes=[("FIM himoyalangan zaxirasi", "*.fimbackup")],
             initialfile="Integrex-himoyalangan-zaxira.fimbackup",
+            parent=self.root,
         )
         if not destination:
             return
@@ -1632,6 +1685,7 @@ class FIMDashboard:
             defaultextension=".csv",
             filetypes=[("Jadval fayli (CSV)", "*.csv")],
             initialfile="xavfsizlik_hisoboti.csv",
+            parent=self.root,
         )
         if destination:
             try:
@@ -1647,15 +1701,15 @@ class FIMDashboard:
     def _start_background(self) -> None:
         folder = self.folder.get().strip()
         if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.")
+            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
             return
         warning = protected_path_warning(folder)
         if warning:
-            messagebox.showwarning("Administrator ruxsati kerak", warning)
+            messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
             return
         accessible, access_error = check_directory_access(folder)
         if not accessible:
-            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.")
+            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
             return
         ok, message = start_background_worker(folder)
         if ok:
@@ -1664,7 +1718,7 @@ class FIMDashboard:
             self._background_start_requested_at = time.monotonic()
             self._record_ui_action("BACKGROUND_START_REQUESTED", folder, "Alohida fon kuzatuvini ishga tushirish buyrug‘i yuborildi")
         self.status.set(message)
-        (messagebox.showinfo if ok else messagebox.showwarning)("Fon kuzatuvi", message)
+        (messagebox.showinfo if ok else messagebox.showwarning)("Fon kuzatuvi", message, parent=self.root)
 
     def _stop_background(self) -> None:
         ok, message = stop_background_worker()
@@ -1673,32 +1727,43 @@ class FIMDashboard:
             self._background_start_requested_at = None
             self._record_ui_action("BACKGROUND_STOP_REQUESTED", self.folder.get().strip() or "FIM", "Fon kuzatuviga to‘xtash buyrug‘i yuborildi")
         self.status.set(message)
-        messagebox.showinfo("Fon kuzatuvi", message)
+        messagebox.showinfo("Fon kuzatuvi", message, parent=self.root)
 
     def _install_autostart(self) -> None:
         folder = self.folder.get().strip()
         if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.")
+            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
             return
         if not self.database.verify_baseline_integrity() or not self.database.verify_baseline_root(folder):
-            messagebox.showwarning("Etalon mos emas", "Avval aynan shu jild uchun to‘liq etalon yarating.")
+            messagebox.showwarning("Etalon mos emas", "Avval aynan shu jild uchun to‘liq etalon yarating.", parent=self.root)
             return
         ok, message = install_logon_task(folder)
         if ok:
             self._record_ui_action("AUTOSTART_ENABLED", folder, "Windows tizimiga kirishda avtomatik boshlash vazifasi yaratildi")
         self.status.set(message)
-        (messagebox.showinfo if ok else messagebox.showwarning)("Avtomatik boshlash", message)
+        (messagebox.showinfo if ok else messagebox.showwarning)("Avtomatik boshlash", message, parent=self.root)
 
     def _remove_autostart(self) -> None:
         ok, message = remove_logon_task()
         if ok:
             self._record_ui_action("AUTOSTART_DISABLED", self.folder.get().strip() or "FIM", "Avtomatik boshlash vazifasi olib tashlandi")
         self.status.set(message)
-        (messagebox.showinfo if ok else messagebox.showwarning)("Avtomatik boshlash", message)
+        (messagebox.showinfo if ok else messagebox.showwarning)("Avtomatik boshlash", message, parent=self.root)
 
     def _open_worker_log(self) -> None:
         if not WORKER_LOG.is_file():
-            messagebox.showinfo("Fon qaydlari", "Hozircha fon kuzatuvi qaydlar fayli yaratilmagan.")
+            messagebox.showinfo("Fon qaydlari", "Hozircha fon kuzatuvi qaydlar fayli yaratilmagan.", parent=self.root)
+            return
+        if has_reparse_component(WORKER_LOG):
+            messagebox.showerror(
+                "Xavfsizlik cheklovi",
+                "worker.log fayli ramziy havola yoki maxsus yo‘naltirilgan manzilda joylashgan; ochish rad etildi.",
+                parent=self.root,
+            )
+            return
+        if os.name != "nt":
+            self.show_screen("monitor")
+            self._refresh_worker_log_preview()
             return
         try:
             os.startfile(str(WORKER_LOG))
@@ -1809,6 +1874,20 @@ class FIMDashboard:
         ttk.Button(footer, text="Yopish", command=window.destroy).pack(side="right")
 
     def _on_close(self) -> None:
+        self._closing = True
+        if self._poll_after_id is not None:
+            try:
+                self.root.after_cancel(self._poll_after_id)
+            except tk.TclError:
+                pass
+            self._poll_after_id = None
+        if self._active_alert is not None:
+            try:
+                if self._active_alert.winfo_exists():
+                    self._active_alert.destroy()
+            except tk.TclError:
+                pass
+            self._active_alert = None
         self._stop_monitor()
         self.root.destroy()
 

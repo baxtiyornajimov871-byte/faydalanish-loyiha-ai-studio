@@ -1,6 +1,8 @@
-"""Integrex (FIM) Tkinter/ttk yagona to‘q rangli dizayn mavzusi va yordamchi komponentlar."""
+"""Integrex (FIM) Tkinter/ttk yagona to‘q rangli dizayn mavzusi, DPI mosligi va yordamchi komponentlar."""
 from __future__ import annotations
 
+import ctypes
+import os
 import tkinter as tk
 from tkinter import ttk
 
@@ -22,6 +24,21 @@ class Palette:
     PURPLE = "#9f8eff"
 
 
+def enable_windows_dpi_awareness() -> None:
+    """Windows 10/11 da 100%/125%/150% DPI masshtabda shrift va oynalarni tiniq saqlaydi."""
+    if os.name != "nt":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return
+    except (AttributeError, OSError):
+        pass
+    try:
+        ctypes.windll.user32.SetProcessDPIAware()
+    except (AttributeError, OSError):
+        pass
+
+
 def configure_styles(root: tk.Tk) -> None:
     style = ttk.Style(root)
     style.theme_use("clam")
@@ -31,7 +48,7 @@ def configure_styles(root: tk.Tk) -> None:
         background=Palette.PANEL,
         fieldbackground=Palette.PANEL,
         foreground=Palette.TEXT,
-        rowheight=34,
+        rowheight=32,
         borderwidth=0,
         font=("Segoe UI", 9),
     )
@@ -41,7 +58,7 @@ def configure_styles(root: tk.Tk) -> None:
         foreground=Palette.MUTED,
         font=("Segoe UI Semibold", 9),
         relief="flat",
-        padding=(10, 9),
+        padding=(10, 8),
     )
     style.map(
         "Treeview",
@@ -50,7 +67,7 @@ def configure_styles(root: tk.Tk) -> None:
     )
     style.configure(
         "TButton",
-        padding=(13, 9),
+        padding=(12, 8),
         background=Palette.PANEL_ALT,
         foreground=Palette.TEXT,
         borderwidth=0,
@@ -67,7 +84,7 @@ def configure_styles(root: tk.Tk) -> None:
         background=Palette.ACCENT,
         foreground="#071711",
         font=("Segoe UI Semibold", 9),
-        padding=(14, 9),
+        padding=(13, 8),
     )
     style.map("Accent.TButton", background=[("active", "#55d9b5")])
     style.configure(
@@ -75,7 +92,7 @@ def configure_styles(root: tk.Tk) -> None:
         background=Palette.BLUE,
         foreground="#ffffff",
         font=("Segoe UI Semibold", 9),
-        padding=(14, 9),
+        padding=(13, 8),
     )
     style.map("Primary.TButton", background=[("active", "#739ff3")])
     style.configure(
@@ -83,7 +100,7 @@ def configure_styles(root: tk.Tk) -> None:
         background="#422333",
         foreground="#ff9aaa",
         font=("Segoe UI Semibold", 9),
-        padding=(13, 9),
+        padding=(12, 8),
     )
     style.map("Danger.TButton", background=[("active", "#5a2b3e")])
     style.configure(
@@ -91,7 +108,7 @@ def configure_styles(root: tk.Tk) -> None:
         fieldbackground=Palette.PANEL_ALT,
         foreground=Palette.TEXT,
         insertcolor=Palette.TEXT,
-        padding=9,
+        padding=8,
         borderwidth=0,
     )
     style.configure(
@@ -151,6 +168,68 @@ def configure_styles(root: tk.Tk) -> None:
     )
 
 
+def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
+    """Sahifani katta oynada to‘liq cho‘ziladigan, kichik ekran/DPI da esa scroll qilinadigan qiladi."""
+    parent.grid_rowconfigure(0, weight=1)
+    parent.grid_columnconfigure(0, weight=1)
+
+    canvas = tk.Canvas(parent, bg=Palette.BG, highlightthickness=0, bd=0)
+    vscroll = ttk.Scrollbar(parent, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=vscroll.set)
+    canvas.grid(row=0, column=0, sticky="nsew")
+    vscroll.grid(row=0, column=1, sticky="ns")
+    vscroll.grid_remove()
+
+    inner = tk.Frame(canvas, bg=Palette.BG)
+    window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+    def _sync_scroll(_event=None) -> None:
+        c_w = max(canvas.winfo_width(), 1)
+        c_h = max(canvas.winfo_height(), 1)
+        req_h = max(inner.winfo_reqheight(), 1)
+        target_h = max(c_h, req_h)
+        canvas.itemconfigure(window_id, width=c_w, height=target_h)
+        canvas.configure(scrollregion=(0, 0, c_w, target_h))
+        if req_h > c_h + 2:
+            vscroll.grid()
+        else:
+            vscroll.grid_remove()
+            canvas.yview_moveto(0.0)
+
+    canvas.bind("<Configure>", _sync_scroll)
+    inner.bind("<Configure>", _sync_scroll)
+
+    def _on_mousewheel(event) -> None:
+        if inner.winfo_reqheight() <= canvas.winfo_height() + 2:
+            return
+        widget = event.widget
+        while widget is not None and widget is not canvas:
+            if isinstance(widget, (ttk.Treeview, tk.Text)):
+                return
+            widget = getattr(widget, "master", None)
+        if getattr(event, "num", None) == 4:
+            canvas.yview_scroll(-2, "units")
+        elif getattr(event, "num", None) == 5:
+            canvas.yview_scroll(2, "units")
+        elif getattr(event, "delta", 0):
+            steps = -1 if event.delta > 0 else 1
+            canvas.yview_scroll(steps * 2, "units")
+
+    def _bind_wheel(_event) -> None:
+        canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        canvas.bind_all("<Button-4>", _on_mousewheel)
+        canvas.bind_all("<Button-5>", _on_mousewheel)
+
+    def _unbind_wheel(_event) -> None:
+        canvas.unbind_all("<MouseWheel>")
+        canvas.unbind_all("<Button-4>")
+        canvas.unbind_all("<Button-5>")
+
+    canvas.bind("<Enter>", _bind_wheel)
+    canvas.bind("<Leave>", _unbind_wheel)
+    return inner
+
+
 def create_page_header(
     parent: tk.Widget,
     eyebrow: str,
@@ -160,7 +239,7 @@ def create_page_header(
     badge_fg: str = Palette.ACCENT,
 ) -> tk.Frame:
     header = tk.Frame(parent, bg=Palette.BG)
-    header.pack(fill="x", pady=(0, 14))
+    header.pack(fill="x", pady=(0, 12))
     left = tk.Frame(header, bg=Palette.BG)
     left.pack(side="left", fill="x", expand=True)
     tk.Label(
@@ -169,17 +248,22 @@ def create_page_header(
     ).pack(anchor="w")
     tk.Label(
         left, text=title, bg=Palette.BG, fg=Palette.TEXT,
-        font=("Segoe UI Semibold", 18),
+        font=("Segoe UI Semibold", 17),
     ).pack(anchor="w", pady=(2, 2))
-    tk.Label(
+    subtitle_label = tk.Label(
         left, text=subtitle, bg=Palette.BG, fg=Palette.MUTED,
-        font=("Segoe UI", 9), justify="left", wraplength=880,
-    ).pack(anchor="w")
+        font=("Segoe UI", 9), justify="left", wraplength=760,
+    )
+    subtitle_label.pack(anchor="w", fill="x")
+    left.bind(
+        "<Configure>",
+        lambda e: subtitle_label.configure(wraplength=max(280, e.width - 16)),
+    )
     if badge_text:
         tk.Label(
             header, text=badge_text, bg=Palette.PANEL_ALT, fg=badge_fg,
-            padx=12, pady=6, font=("Segoe UI Semibold", 8),
-        ).pack(side="right", anchor="n", pady=(4, 0))
+            padx=10, pady=5, font=("Segoe UI Semibold", 8),
+        ).pack(side="right", anchor="n", padx=(10, 0), pady=(4, 0))
     return header
 
 
@@ -192,7 +276,7 @@ def create_metric_card(
     column: int,
     total_columns: int = 4,
     *,
-    font_size: int = 17,
+    font_size: int = 16,
 ) -> tk.Label:
     card = tk.Frame(
         parent,
@@ -204,26 +288,26 @@ def create_metric_card(
         row=0,
         column=column,
         sticky="nsew",
-        padx=(0 if column == 0 else 6, 6 if column < total_columns - 1 else 0),
+        padx=(0 if column == 0 else 5, 5 if column < total_columns - 1 else 0),
     )
     tk.Frame(card, bg=accent, height=3).pack(fill="x")
     tk.Label(
         card, text=title, bg=Palette.PANEL, fg=Palette.MUTED,
         font=("Segoe UI Semibold", 8),
-    ).pack(anchor="w", padx=14, pady=(10, 4))
+    ).pack(anchor="w", padx=12, pady=(8, 3))
     label = tk.Label(
         card, text=value, bg=Palette.PANEL, fg=Palette.TEXT,
         font=("Segoe UI Semibold", font_size),
     )
-    label.pack(anchor="w", padx=14)
+    label.pack(anchor="w", padx=12)
     tk.Label(
         card, text=subtitle, bg=Palette.PANEL, fg=Palette.DIM,
         font=("Segoe UI", 8),
-    ).pack(anchor="w", padx=14, pady=(4, 10))
+    ).pack(anchor="w", padx=12, pady=(3, 8))
     return label
 
 
-def create_card_panel(parent: tk.Widget, padding_x: int = 16, padding_y: int = 14) -> tuple[tk.Frame, tk.Frame]:
+def create_card_panel(parent: tk.Widget, padding_x: int = 14, padding_y: int = 12) -> tuple[tk.Frame, tk.Frame]:
     outer = tk.Frame(
         parent,
         bg=Palette.PANEL,

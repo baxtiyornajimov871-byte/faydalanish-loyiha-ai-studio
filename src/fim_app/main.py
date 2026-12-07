@@ -24,15 +24,15 @@ def _ask_migration_consent(candidate: MigrationCandidate) -> bool | None:
     root.withdraw()
     try:
         return messagebox.askyesnocancel(
-            "Integrex (FIM) — Eski ma'lumotlarni köçiriş",
+            "Integrex (FIM) — Eski ma’lumotlarni ko‘chirish",
             (
-                f"Oldingi dastur ma'lumotlari topildi:\n{candidate.legacy_dir}\n"
+                f"Oldingi dastur ma’lumotlari topildi:\n{candidate.legacy_dir}\n"
                 f"Zaxira fayllari soni: {candidate.backup_files_count}\n\n"
-                f"Yangi Integrex manziliga xavfsiz nusxa köçirişni xohlaysizmi?\n{candidate.target_dir}\n\n"
-                "• Ha — etalon, jurnal, kalit va zaxiralar yaxlitligi tekşirilib köçiriladi "
-                "(eski FIM jildi öçirilmaydi).\n"
-                "• Yöq — eski ma'lumotlarni köçirmasdan yangi böş baza bilan boşlaş.\n"
-                "• Bekor qiliş — heç qanday yangi baza yaratmasdan dasturni yopiş."
+                f"Yangi Integrex manziliga xavfsiz nusxa ko‘chirishni xohlaysizmi?\n{candidate.target_dir}\n\n"
+                "• Ha — etalon, jurnal, kalit va zaxiralar yaxlitligi tekshirilib ko‘chiriladi "
+                "(eski FIM jildi o‘chirilmaydi).\n"
+                "• Yo‘q — eski ma’lumotlarni ko‘chirmasdan yangi bo‘sh baza bilan boshlash.\n"
+                "• Bekor qilish — hech qanday yangi baza yaratmasdan dasturni yopish."
             ),
             parent=root,
         )
@@ -50,11 +50,11 @@ def _show_migration_info(result: MigrationResult) -> None:
         messagebox.showinfo(
             "Integrex (FIM) — Migratsiya yakunlandi",
             (
-                "Eski ma'lumotlar muvaffaqiyatli va xavfsiz köçirildi.\n\n"
+                "Eski ma’lumotlar muvaffaqiyatli va xavfsiz ko‘chirildi.\n\n"
                 f"Etalon yozuvlari: {result.baseline_count}\n"
                 f"Jurnal hodisalari: {result.event_count}\n"
                 f"Zaxira fayllari: {result.backup_count}\n\n"
-                f"Eski FIM jildi özgarişsiz qoldirildi:\n{result.legacy_dir}"
+                f"Eski FIM jildi o‘zgarishsiz qoldirildi:\n{result.legacy_dir}"
             ),
             parent=root,
         )
@@ -72,9 +72,9 @@ def _show_migration_error(candidate: MigrationCandidate, exc: Exception) -> None
         messagebox.showerror(
             "Integrex (FIM) — Migratsiya xatoligi",
             (
-                f"Eski ma'lumotlarni köçirib bölmadi:\n{exc}\n\n"
-                f"Eski FIM jildi ({candidate.legacy_dir}) özgarişsiz qoldirildi va "
-                "yangi böş baza yaratilmadi."
+                f"Eski ma’lumotlarni ko‘chirib bo‘lmadi:\n{exc}\n\n"
+                f"Eski FIM jildi ({candidate.legacy_dir}) o‘zgarishsiz qoldirildi va "
+                "yangi bo‘sh baza yaratilmadi."
             ),
             parent=root,
         )

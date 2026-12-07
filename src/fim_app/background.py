@@ -108,6 +108,30 @@ def _worker_logger() -> logging.Logger:
 
 
 def _pid_is_running(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_bool
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            kernel32.CloseHandle.restype = ctypes.c_bool
+            # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, STILL_ACTIVE = 259
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return False
+            try:
+                exit_code = ctypes.c_uint32(0)
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                    return False
+                return exit_code.value == 259
+            finally:
+                kernel32.CloseHandle(handle)
+        except (OSError, AttributeError):
+            return False
     try:
         os.kill(pid, 0)
         return True
@@ -117,7 +141,7 @@ def _pid_is_running(pid: int) -> bool:
 
 @contextmanager
 def _worker_control_lock():
-    """Işga tuşiriş va töxtatiş buyruqlarini jarayonlararo qulf bilan ketma-ket bajaradi."""
+    """Ishga tushirish va to‘xtatish buyruqlarini jarayonlararo qulf bilan ketma-ket bajaradi."""
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
     lock_path = APP_DATA_DIR / "worker.control.lock"
     _validate_control_path(lock_path)
@@ -138,7 +162,7 @@ def _worker_control_lock():
                 except OSError:
                     time.sleep(0.05)
             if not acquired:
-                raise TimeoutError("Fon jarayonini boşqariş qulfini 10 soniyada olib bölmadi")
+                raise TimeoutError("Fon jarayonini boshqarish qulfini 10 soniyada olib bo‘lmadi")
             try:
                 yield
             finally:
@@ -154,9 +178,9 @@ def _worker_control_lock():
 
 
 def start_background_worker(directory: str | Path) -> tuple[bool, str]:
-    """Fon kuzatuvini mustaqil jarayonda işga tuşiradi."""
+    """Fon kuzatuvini mustaqil jarayonda ishga tushiradi."""
     if os.name != "nt":
-        return False, "Fon rejimi hozirça faqat Windows tizimida işlaydi."
+        return False, "Fon rejimi hozircha faqat Windows tizimida ishlaydi."
     try:
         with _worker_control_lock():
             _validate_control_path(DATABASE_PATH)
@@ -165,15 +189,15 @@ def start_background_worker(directory: str | Path) -> tuple[bool, str]:
             database = Database(DATABASE_PATH)
             if not database.verify_baseline_integrity():
                 return False, (
-                    "Etalon bazasining HMAC imzosi tekşiruvdan ötmadi. "
-                    "Xavfsizlik sababli fon kuzatuvi töxtatildi."
+                    "Etalon bazasining HMAC imzosi tekshiruvdan o‘tmadi. "
+                    "Xavfsizlik sababli fon kuzatuvi to‘xtatildi."
                 )
             if not database.verify_baseline_root(directory):
-                return False, "Tanlangan jild etalon yaratilgan jildga mos emas. Töğri jildni tanlang."
+                return False, "Tanlangan jild etalon yaratilgan jildga mos emas. To‘g‘ri jildni tanlang."
             pid = _read_worker_pid()
             if _worker_mutex_is_active():
                 suffix = f" (jarayon raqami {pid})" if pid and _pid_is_running(pid) else ""
-                return False, f"Fon kuzatuvi allaqaçon işlayapti{suffix}."
+                return False, f"Fon kuzatuvi allaqachon ishlayapti{suffix}."
 
             _validate_control_path(PID_FILE)
             PID_FILE.unlink(missing_ok=True)
@@ -195,23 +219,23 @@ def start_background_worker(directory: str | Path) -> tuple[bool, str]:
             process = subprocess.Popen(
                 command, cwd=str(project_root), creationflags=flags, close_fds=True
             )
-            return True, f"Fon kuzatuvini işga tuşiriş buyruği yuborildi (PID {process.pid}); pastdagi holat satrini tekşiring."
+            return True, f"Fon kuzatuvini ishga tushirish buyrug‘i yuborildi (PID {process.pid}); pastdagi holat satrini tekshiring."
     except Exception as exc:
-        return False, f"Fon kuzatuvini işga tuşirib bölmadi: {exc}"
+        return False, f"Fon kuzatuvini ishga tushirib bo‘lmadi: {exc}"
 
 
 def stop_background_worker() -> tuple[bool, str]:
-    """Fon jarayoniga xavfsiz töxtaş signalini beradi."""
+    """Fon jarayoniga xavfsiz to‘xtash signalini beradi."""
     if os.name != "nt":
-        return False, "Fon rejimi hozirça faqat Windows tizimida işlaydi."
+        return False, "Fon rejimi hozircha faqat Windows tizimida ishlaydi."
     try:
         with _worker_control_lock():
             _validate_control_path(STOP_FILE)
             STOP_FILE.write_text("stop", encoding="ascii")
             _restrict_acl(STOP_FILE)
-        return True, "Fon kuzatuviga xavfsiz töxtaş buyruği yuborildi."
+        return True, "Fon kuzatuviga xavfsiz to‘xtash buyrug‘i yuborildi."
     except Exception as exc:
-        return False, f"Fon kuzatuvini töxtatib bölmadi: {exc}"
+        return False, f"Fon kuzatuvini to‘xtatib bo‘lmadi: {exc}"
 
 
 def run_background_worker(directory: str | Path) -> int:
