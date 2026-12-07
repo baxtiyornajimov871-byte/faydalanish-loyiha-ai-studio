@@ -396,9 +396,18 @@ def _make_background_ui_harness(tmp_path: Path, monkeypatch, *, popup_enabled: b
     alerts: list[tuple[str, str, str]] = []
     ctrl._show_alert = lambda title, message, severity: alerts.append((title, message, severity))
 
+    info_dialogs: list[tuple[str, str]] = []
     monkeypatch.setattr(ui_app_mod, "background_worker_status", lambda: (True, 4242))
     monkeypatch.setattr(ui_app_mod, "WORKER_LOG", tmp_path / "worker.log")
+    monkeypatch.setattr(
+        ui_app_mod.messagebox,
+        "showinfo",
+        lambda title="", message="", **_kw: info_dialogs.append((str(title), str(message))),
+    )
     monkeypatch.setattr(ui_app_mod.messagebox, "showwarning", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ui_app_mod.messagebox, "showerror", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ui_app_mod.messagebox, "askyesno", lambda *_a, **_kw: False)
+    ctrl._test_info_dialogs = info_dialogs
 
     return ctrl, ui_db, bg_db, tracked, alerts, scheduled, ui_app_mod
 
@@ -778,6 +787,8 @@ def test_worker_thread_monitor_dispatches_through_safe_after_and_scan_done_dedup
     scan_event_id = ui_db.add_event("BASELINE_CREATED", str(tracked.parent), details="Etalon")
     ctrl._scan_done(1, 0, None, scan_event_id)
     assert ctrl._last_seen_event_id == scan_event_id
+    assert len(ctrl._test_info_dialogs) == 1
+    assert "yakunlandi" in ctrl._test_info_dialogs[0][0].lower()
 
     marshaled: list[tuple[int, object, int]] = []
     done = threading.Event()
