@@ -80,3 +80,70 @@ def test_count_baseline_verifies_signature_before_returning_count(tmp_path: Path
         connection.execute("UPDATE baseline SET sha256=? WHERE path=?", ("c" * 64, "C:/two.txt"))
     with pytest.raises(PermissionError):
         db.count_baseline()
+
+
+def test_identical_sha256_backup_restore_disambiguates_and_restores_only_selected_target(tmp_path: Path) -> None:
+    from fim_app.core.backups import BackupStore, matching_baseline_paths
+
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    file_a = watched / "alpha.txt"
+    file_b = watched / "sub" / "beta.txt"
+    file_b.parent.mkdir(parents=True)
+    shared_bytes = b"shared-baseline-content"
+    file_a.write_bytes(shared_bytes)
+    file_b.write_bytes(shared_bytes)
+    digest = calculate_sha256(file_a)
+
+    db = Database(tmp_path / "fim.db", BaselineIntegrity(tmp_path / "security.key"))
+    db.initialize()
+    db.replace_baseline(
+        [
+            {"path": str(file_a.resolve()), "sha256": digest, "size": len(shared_bytes), "mtime_ns": file_a.stat().st_mtime_ns},
+            {"path": str(file_b.resolve()), "sha256": digest, "size": len(shared_bytes), "mtime_ns": file_b.stat().st_mtime_ns},
+        ],
+        root=watched,
+    )
+    backups = BackupStore(tmp_path / "backups")
+    backups.store_file(file_a, digest)
+
+    matches = matching_baseline_paths(db.get_all_baseline(), digest)
+    assert matches == sorted([str(file_a.resolve()), str(file_b.resolve())])
+
+    # Modify both files differently; restore only the second chosen file (file_b).
+    file_a.write_bytes(b"modified-a")
+    file_b.write_bytes(b"modified-b")
+    backups.restore_file(matches[1], digest, watched)
+    assert file_b.read_bytes() == shared_bytes
+    assert file_a.read_bytes() == b"modified-a"
+
+    # Tampered .bin backup must be rejected before restore.
+    snap = backups._snapshot_path(digest)
+    snap.write_bytes(b"corrupted")
+    assert not backups.has_snapshot(digest)
+    with pytest.raises(OSError):
+        backups.restore_file(matches[0], digest, watched)
+
+
+def test_sqlite_wal_mode_and_concurrent_event_writes_preserve_hmac_chain(tmp_path: Path) -> None:
+    import concurrent.futures
+
+    db_path = tmp_path / "fim.db"
+    db = Database(db_path, BaselineIntegrity(tmp_path / "security.key"))
+    db.initialize()
+    with sqlite3.connect(db_path) as connection:
+        mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+    assert str(mode).lower() == "wal"
+
+    def write_batch(worker_idx: int) -> None:
+        worker_db = Database(db_path, BaselineIntegrity(tmp_path / "security.key"))
+        for i in range(10):
+            worker_db.add_event("CREATED", f"file-{worker_idx}-{i}.txt", new_sha256=f"{worker_idx:02x}" * 32)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(write_batch, idx) for idx in range(4)]
+        for fut in futures:
+            fut.result()
+
+    assert db.count_events() == 40
+    assert db.verify_event_integrity()

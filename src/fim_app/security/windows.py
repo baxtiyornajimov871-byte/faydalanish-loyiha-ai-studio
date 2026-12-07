@@ -22,7 +22,11 @@ def is_windows_admin() -> bool:
 def is_protected_path(directory: str | Path) -> bool:
     if platform.system() != "Windows":
         return False
-    target = Path(directory).expanduser().resolve()
+    expanded = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
+    try:
+        target = expanded.resolve()
+    except OSError:
+        target = expanded
     roots = [os.environ.get("WINDIR"), os.environ.get("ProgramFiles"),
              os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramData")]
     for value in roots:
@@ -73,6 +77,33 @@ def check_directory_access(directory: str | Path) -> tuple[bool, str | None]:
             return False, f"Içki jildga kiriş ruxsati yetarli emas: {current}"
         except OSError as exc:
             return False, f"Jildni öqişda xatolik ({current}): {exc}"
+    return True, None
+
+
+def check_targets_access(targets) -> tuple[bool, str | None]:
+    items = list(targets)
+    if not items:
+        return False, "Birorta ham fayl tanlanmagan."
+    for raw in items:
+        path = Path(os.path.abspath(os.path.expanduser(os.fspath(raw))))
+        if has_reparse_component(path):
+            return False, (
+                f"Tanlangan fayl yoki uning ota jildida ramziy havola yoki maxsus yönaltiriş mavjud: {path}"
+            )
+        if not path.exists():
+            return False, f"Fayl topilmadi: {path}"
+        if not path.is_file():
+            return False, f"Körsatilgan manzil oddiy fayl emas: {path}"
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        if hasattr(os, "O_NOFOLLOW"):
+            flags |= os.O_NOFOLLOW
+        try:
+            fd = os.open(path, flags)
+            os.close(fd)
+        except PermissionError:
+            return False, f"Faylni öqişga kiriş ruxsati yetarli emas: {path}"
+        except OSError as exc:
+            return False, f"Faylni öqişda xatolik ({path}): {exc}"
     return True, None
 
 

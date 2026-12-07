@@ -27,23 +27,39 @@ def _pid_is_running(pid: int) -> bool:
     if pid <= 0:
         return False
     if os.name == "nt":
-        try:
-            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
-            kernel32.OpenProcess.restype = ctypes.c_void_p
-            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
-            kernel32.CloseHandle.restype = ctypes.c_bool
-            handle = kernel32.OpenProcess(0x00100000, False, pid)
-            if not handle:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        kernel32.GetExitCodeProcess.restype = ctypes.c_bool
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_bool
+        ctypes.set_last_error(0)
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            err = ctypes.get_last_error()
+            if err == 87:
                 return False
+            if err == 5:
+                raise PermissionError(err, f"Jarayon holatini tekshirishga ruxsat berilmadi (PID {pid})")
+            raise OSError(err, f"OpenProcess xatosi (PID {pid}, kod {err})")
+        try:
+            exit_code = ctypes.c_uint32(0)
+            ctypes.set_last_error(0)
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                err = ctypes.get_last_error()
+                if err == 5:
+                    raise PermissionError(err, f"GetExitCodeProcess ruxsat bermadi (PID {pid})")
+                raise OSError(err, f"GetExitCodeProcess xatosi (PID {pid}, kod {err})")
+            return exit_code.value == 259
+        finally:
             kernel32.CloseHandle(handle)
-            return True
-        except (OSError, AttributeError):
-            return False
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except ProcessLookupError:
+        return False
+    except ValueError:
         return False
 
 
@@ -58,7 +74,10 @@ def _worker_mutex_is_active() -> bool:
     kernel32.CloseHandle.restype = ctypes.c_bool
     handle = kernel32.CreateMutexW(None, False, "Local\\FOYDALANISH_LOYIHA_FIM_WORKER")
     if not handle:
-        return False
+        err = ctypes.get_last_error()
+        if err == 5:
+            raise PermissionError(err, "FIM fon jarayoni qulfini tekshirishga ruxsat berilmadi")
+        raise OSError(err, "FIM fon jarayoni qulfini tekshirib bo‘lmadi")
     already_exists = ctypes.get_last_error() == 183
     kernel32.CloseHandle(handle)
     return already_exists

@@ -47,9 +47,40 @@ class _Handler(FileSystemEventHandler):
 
 class FileMonitor:
     """Fayl hodisalarini qayd etadi; etalon xeşlarni avtomatik özgartirmaydi."""
-    def __init__(self, directory: str | Path, database: Database | None = None,
-                 callback: EventCallback | None = None, debounce_seconds: float = 0.5) -> None:
-        self.directory = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
+    def __init__(
+        self,
+        directory: str | Path | None = None,
+        database: Database | None = None,
+        callback: EventCallback | None = None,
+        debounce_seconds: float = 0.5,
+        *,
+        target_files=None,
+    ) -> None:
+        self.target_files: tuple[Path, ...] | None = None
+        self._target_norms: set[str] = set()
+        if target_files is not None:
+            by_norm: dict[str, Path] = {}
+            for raw in target_files:
+                candidate = Path(os.path.abspath(os.path.expanduser(os.fspath(raw))))
+                if not has_reparse_component(candidate):
+                    candidate = candidate.resolve(strict=False)
+                by_norm.setdefault(self._norm_key(candidate), candidate)
+            if not by_norm:
+                raise ValueError("Kuzatuv uçun kamida bitta fayl tanlanişi kerak")
+            ordered = [by_norm[key] for key in sorted(by_norm)]
+            self.target_files = tuple(ordered)
+            self._target_norms = set(by_norm.keys())
+            if directory is not None and str(directory).strip():
+                self.directory = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
+            else:
+                try:
+                    self.directory = Path(os.path.commonpath([str(p.parent) for p in ordered]))
+                except ValueError:
+                    self.directory = ordered[0].parent
+        else:
+            if directory is None or not str(directory).strip():
+                raise ValueError("Kuzatiladigan jild yoki fayllar röyxati körsatilişi kerak")
+            self.directory = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
         self.database, self.callback = database, callback
         self.debounce_seconds = max(0.1, debounce_seconds)
         self._observer: Observer | None = None
@@ -91,22 +122,45 @@ class FileMonitor:
         return f"Kuzatuv muhiti: foydalanuvchi={user}; kompyuter={host}; PID={os.getpid()}"
 
     def start(self) -> None:
-        if not self.directory.is_dir():
-            raise NotADirectoryError(f"Kuzatiladigan jild topilmadi: {self.directory}")
-        if has_reparse_component(self.directory):
-            raise PermissionError(
-                f"Kuzatiladigan asosiy jild yoki uning ota jildi ramziy havola yoki maxsus yönaltirilgan manzil orqali ötadi: {self.directory}"
-            )
-        if self.database and not self.database.verify_baseline_integrity():
-            raise PermissionError("Etalonning HMAC imzosi tekşiruvdan ötmadi. Kuzatuv işga tuşirilmadi.")
-        if self.database and not self.database.verify_baseline_root(self.directory):
-            raise PermissionError("Etalon boşqa jildga tegişli yoki jild bilan boğlanmagan. Şu jild uçun qayta etalon yarating.")
-        if self.database and not self.database.verify_event_integrity():
-            raise PermissionError("Nazorat jurnali yaxlitligi tasdiqlanmadi. Xavfsizlik sababli kuzatuv işga tuşirilmadi.")
+        if self.target_files is not None:
+            watch_parents = sorted({p.parent for p in self.target_files}, key=str)
+            for parent in watch_parents:
+                if not parent.is_dir():
+                    raise NotADirectoryError(f"Tanlangan fayl joylaşgan jild topilmadi: {parent}")
+                if has_reparse_component(parent):
+                    raise PermissionError(
+                        f"Tanlangan fayl jildi ramziy havola yoki maxsus yönaltirilgan manzil orqali ötadi: {parent}"
+                    )
+            for target_file in self.target_files:
+                if has_reparse_component(target_file):
+                    raise PermissionError(
+                        f"Tanlangan fayl ramziy havola yoki maxsus yönaltirilgan manzil: {target_file}"
+                    )
+            if self.database and not self.database.verify_baseline_integrity():
+                raise PermissionError("Etalonning HMAC imzosi tekşiruvdan ötmadi. Kuzatuv işga tuşirilmadi.")
+            if self.database and not self.database.verify_baseline_targets(self.target_files):
+                raise PermissionError("Etalon boşqa fayllar röyxati yoki jildga tegişli. Şu fayllar uçun qayta etalon yarating.")
+            if self.database and not self.database.verify_event_integrity():
+                raise PermissionError("Nazorat jurnali yaxlitligi tasdiqlanmadi. Xavfsizlik sababli kuzatuv işga tuşirilmadi.")
+        else:
+            if not self.directory.is_dir():
+                raise NotADirectoryError(f"Kuzatiladigan jild topilmadi: {self.directory}")
+            if has_reparse_component(self.directory):
+                raise PermissionError(
+                    f"Kuzatiladigan asosiy jild yoki uning ota jildi ramziy havola yoki maxsus yönaltirilgan manzil orqali ötadi: {self.directory}"
+                )
+            if self.database and not self.database.verify_baseline_integrity():
+                raise PermissionError("Etalonning HMAC imzosi tekşiruvdan ötmadi. Kuzatuv işga tuşirilmadi.")
+            if self.database and not self.database.verify_baseline_root(self.directory):
+                raise PermissionError("Etalon boşqa jildga tegişli yoki jild bilan boğlanmagan. Şu jild uçun qayta etalon yarating.")
+            if self.database and not self.database.verify_event_integrity():
+                raise PermissionError("Nazorat jurnali yaxlitligi tasdiqlanmadi. Xavfsizlik sababli kuzatuv işga tuşirilmadi.")
         with self._lock:
             if self._observer and self._observer.is_alive():
                 return
             self._closed = False
+            self._overflow_reported = False
+            self._retry_counts.clear()
             self._process_cancel = threading.Event()
             if self._executor_shutdown:
                 self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fim-event")
@@ -116,7 +170,12 @@ class FileMonitor:
             observer = Observer()
             self._observer = observer
             try:
-                observer.schedule(_Handler(self), str(self.directory), recursive=True)
+                handler = _Handler(self)
+                if self.target_files is not None:
+                    for parent in sorted({p.parent for p in self.target_files}, key=str):
+                        observer.schedule(handler, str(parent), recursive=False)
+                else:
+                    observer.schedule(handler, str(self.directory), recursive=True)
                 observer.start()
             except Exception:
                 self._observer = None
@@ -166,7 +225,9 @@ class FileMonitor:
         return has_reparse_component(path)
 
     def _path_is_within_root(self, path: str | Path) -> bool:
-        """Symlinklarni yeçmasdan, hodisa yöli kuzatiladigan root içida ekanini tekşiradi."""
+        """Symlinklarni yeçmasdan, hodisa yöli kuzatiladigan jild yoki tanlangan fayllar içida ekanini tekşiradi."""
+        if self.target_files is not None:
+            return self._norm_key(path) in self._target_norms
         candidate = os.path.abspath(os.fspath(path))
         root = os.path.abspath(str(self.directory))
         try:
@@ -258,14 +319,48 @@ class FileMonitor:
         if not self.database or not self._trusted(str(self.directory)):
             return
         try:
-            from fim_app.core.scanner import scan_directory_detailed
             baseline_rows = self.database.get_all_baseline()
+            expected = {self._norm_key(row["path"]): (row["path"], row["sha256"]) for row in baseline_rows}
+            if self.target_files is not None:
+                from fim_app.core.scanner import scan_files_detailed
+                current, errors = scan_files_detailed(self.target_files)
+                current_norm = {self._norm_key(path): (path, digest) for path, digest in current.items()}
+                error_norm = {self._norm_key(err.path): (err.path, err.error) for err in errors}
+                for norm_path in sorted(expected.keys() - current_norm.keys()):
+                    if self._reconcile_cancel.is_set():
+                        return
+                    old_path, _old_digest = expected[norm_path]
+                    target = Path(old_path)
+                    if has_reparse_component(target):
+                        self._record("SECURITY_ERROR", old_path, None,
+                                     details="Tanlangan fayl ramziy havola yoki maxsus yönaltirilgan manzilga almaştirilgan")
+                        continue
+                    try:
+                        target.lstat()
+                    except FileNotFoundError:
+                        self._deleted(old_path)
+                    except OSError as exc:
+                        self._record("ERROR", old_path, None, details=f"Boşlanğiç tekşiruv xatosi: {exc}")
+                    else:
+                        err_info = error_norm.get(norm_path)
+                        self._record("ERROR", old_path, None,
+                                     details=err_info[1] if err_info else "Faylni öqib bölmadi")
+                for norm_path, (path, digest) in current_norm.items():
+                    if self._reconcile_cancel.is_set():
+                        return
+                    expected_entry = expected.get(norm_path)
+                    if expected_entry is None:
+                        self._queue("CREATED", path)
+                    elif expected_entry[1] != digest:
+                        self._queue("MODIFIED", path)
+                return
+
+            from fim_app.core.scanner import scan_directory_detailed
             current, errors = scan_directory_detailed(self.directory)
             if errors:
                 self._record("ERROR", str(self.directory), None,
                              details=f"Boşlanğiç taqqoslaş töliq bajarilmadi: {len(errors)} ta skan xatosi")
                 return
-            expected = {self._norm_key(row["path"]): (row["path"], row["sha256"]) for row in baseline_rows}
             current_norm = {self._norm_key(path): (path, digest) for path, digest in current.items()}
             for norm_path in sorted(expected.keys() - current_norm.keys()):
                 if self._reconcile_cancel.is_set():
@@ -507,6 +602,17 @@ class FileMonitor:
 
     def _deleted_directory(self, directory: str) -> None:
         normalized = os.path.abspath(os.fspath(directory))
+        if self.target_files is not None:
+            if not self._trusted(normalized):
+                return
+            matched = [p for p in self._paths_under(normalized) if self._norm_key(p) in self._target_norms]
+            if not matched:
+                return
+            for path in matched:
+                self._deleted(path)
+            self._record("DIRECTORY_DELETED", normalized, None,
+                         details="Kuzatilayotgan fayllar joylaşgan jild öçirildi")
+            return
         if not self._path_is_within_root(normalized) or not self._trusted(normalized):
             return
         for path in self._paths_under(normalized):
@@ -517,6 +623,24 @@ class FileMonitor:
     def _moved_directory(self, source: str, destination: str) -> None:
         src_path = os.path.abspath(os.fspath(source))
         dst_root = Path(os.path.abspath(os.fspath(destination)))
+        if self.target_files is not None:
+            if not self._trusted(src_path):
+                return
+            src_root = Path(src_path)
+            matched = [p for p in self._paths_under(str(src_root)) if self._norm_key(p) in self._target_norms]
+            if not matched:
+                return
+            for old_path in matched:
+                try:
+                    relative = Path(os.path.relpath(old_path, src_root))
+                    new_path = dst_root / relative
+                except ValueError:
+                    continue
+                self._moved(old_path, str(new_path))
+            self._record("DIRECTORY_MOVED", str(src_root), None,
+                         details=f"Kuzatilayotgan fayllar jildi köçirildi: {dst_root}")
+            return
+
         source_inside = self._path_is_within_root(src_path)
         destination_inside = self._path_is_within_root(dst_root)
 
@@ -565,6 +689,8 @@ class FileMonitor:
         src = os.path.abspath(os.fspath(source))
         dst = os.path.abspath(os.fspath(destination))
         if not self._path_is_within_root(src):
+            if self._path_is_within_root(dst):
+                self._queue("CREATED", dst)
             return
         norm_src = self._norm_key(src)
         norm_dst = self._norm_key(dst)

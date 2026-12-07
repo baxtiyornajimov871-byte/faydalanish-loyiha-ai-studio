@@ -147,6 +147,28 @@ class Database:
         ).fetchone()
         return str(row["value"]) if row and row["value"] else None
 
+    def _baseline_targets(self, connection: sqlite3.Connection) -> list[str] | None:
+        row = connection.execute(
+            "SELECT value FROM security_metadata WHERE key='baseline_targets'"
+        ).fetchone()
+        if not row or not row["value"]:
+            return None
+        parsed = json.loads(str(row["value"]))
+        if not isinstance(parsed, list) or not all(isinstance(item, str) and item for item in parsed):
+            raise ValueError("Etalon fayllar röyxati formati notöğri")
+        return parsed
+
+    def _signature_context(self, connection: sqlite3.Connection) -> dict[str, Any] | None:
+        root = self._baseline_root(connection)
+        targets = self._baseline_targets(connection)
+        if root and targets is not None:
+            return {"root": root, "targets": targets}
+        if targets is not None:
+            return {"targets": targets}
+        if root:
+            return {"root": root}
+        return None
+
     @staticmethod
     def _normalize_root(directory: str | Path) -> str:
         raw_root = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
@@ -158,7 +180,40 @@ class Database:
         return os.path.normcase(str(root))
 
     @staticmethod
-    def _normalize_baseline_path(path: str | Path, root: str | Path | None) -> str:
+    def _normalize_targets(targets: Iterable[str | Path]) -> list[str]:
+        by_norm: dict[str, str] = {}
+        for item in targets:
+            raw_path = Path(os.path.abspath(os.path.expanduser(os.fspath(item))))
+            if has_reparse_component(raw_path):
+                raise ValueError(
+                    f"Tanlangan fayl ramziy havola yoki Windows maxsus yönaltirilgan manzil orqali ötadi: {raw_path}"
+                )
+            resolved = raw_path.resolve(strict=False)
+            if resolved.exists() and resolved.is_dir():
+                raise ValueError(f"Tanlangan manzil fayl emas, jild: {resolved}")
+            canonical = str(resolved)
+            norm = os.path.normcase(canonical)
+            by_norm.setdefault(norm, canonical)
+        if not by_norm:
+            raise ValueError("Etalon uçun kamida bitta fayl tanlanişi kerak")
+        return [by_norm[key] for key in sorted(by_norm)]
+
+    @staticmethod
+    def _normalize_baseline_path(
+        path: str | Path,
+        root: str | Path | None,
+        targets: Iterable[str] | None = None,
+    ) -> str:
+        if targets is not None:
+            target_map = {os.path.normcase(str(item)): str(item) for item in targets}
+            raw_candidate = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
+            if has_reparse_component(raw_candidate):
+                raise ValueError(f"Etalon fayli ramziy havola yoki maxsus yönaltirilgan manzil içida joylaşgan: {raw_candidate}")
+            resolved_candidate = str(raw_candidate.resolve(strict=False))
+            matched = target_map.get(os.path.normcase(resolved_candidate)) or target_map.get(os.path.normcase(str(raw_candidate)))
+            if matched is None:
+                raise ValueError(f"Etalon fayli tanlangan fayllar röyxatida emas: {raw_candidate}")
+            return matched
         # Root bilan bog'lanmagan eski/test bazalarida mavjud yo'l formatini saqlaymiz.
         if root is None:
             return str(path)
@@ -196,10 +251,45 @@ class Database:
     def verify_baseline_root(self, directory: str | Path) -> bool:
         try:
             with self._connect() as connection:
+                if self._baseline_targets(connection) is not None:
+                    return False
                 stored = self._baseline_root(connection)
                 return bool(stored) and stored == self._normalize_root(directory)
         except (OSError, sqlite3.Error, ValueError):
             return False
+
+    def verify_baseline_targets(self, targets: Iterable[str | Path]) -> bool:
+        try:
+            normalized = self._normalize_targets(targets)
+            with self._connect() as connection:
+                if self._baseline_root(connection) is not None:
+                    return False
+                stored = self._baseline_targets(connection)
+                if stored is None:
+                    return False
+                return [os.path.normcase(item) for item in stored] == [
+                    os.path.normcase(item) for item in normalized
+                ]
+        except (OSError, sqlite3.Error, ValueError):
+            return False
+
+    def get_baseline_scope(self) -> tuple[str | None, Any]:
+        """Imzolangan etalon qamrovini ('folder', root) yoki ('files', [paths]) tarzida qaytaradi."""
+        with self._connect() as connection:
+            connection.execute("BEGIN")
+            signature = self._signature(connection)
+            if not signature:
+                raise PermissionError("Etalon imzosi mavjud emas; qamrovni işonçli aniqlab bölmaydi.")
+            context = self._signature_context(connection)
+            if not self.integrity.verify_value(self._records(connection), signature, context=context):
+                raise PermissionError("Etalon yaxlitligi tasdiqlanmadi.")
+            targets = self._baseline_targets(connection)
+            if targets is not None:
+                return "files", targets
+            root = self._baseline_root(connection)
+            if root:
+                return "folder", root
+            return None, None
 
     def _signature(self, connection: sqlite3.Connection) -> str | None:
         row = connection.execute(
@@ -214,8 +304,7 @@ class Database:
                 signature = self._signature(connection)
                 if not signature:
                     return False
-                root = self._baseline_root(connection)
-                context = {"root": root} if root else None
+                context = self._signature_context(connection)
                 return self.integrity.verify_value(self._records(connection), signature, context=context)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             return False
@@ -227,8 +316,7 @@ class Database:
             signature = self._signature(connection)
             if not signature:
                 raise PermissionError("Etalon imzosi mavjud emas; fayllar sonini işonçli aniqlab bölmaydi.")
-            root = self._baseline_root(connection)
-            context = {"root": root} if root else None
+            context = self._signature_context(connection)
             if not self.integrity.verify_value(self._records(connection), signature, context=context):
                 raise PermissionError("Etalon yaxlitligi tasdiqlanmadi; fayllar soni körsatilmaydi.")
             row = connection.execute("SELECT COUNT(*) AS total FROM baseline").fetchone()
@@ -248,8 +336,7 @@ class Database:
         return sha256.lower()
 
     def _write_signature(self, connection: sqlite3.Connection) -> None:
-        root = self._baseline_root(connection)
-        context = {"root": root} if root else None
+        context = self._signature_context(connection)
         signature = self.integrity.sign_value(self._records(connection), context=context)
         connection.execute(
             """INSERT INTO security_metadata(key,value) VALUES('baseline_hmac',?)
@@ -257,17 +344,35 @@ class Database:
             (signature,),
         )
 
-    def replace_baseline(self, records: Iterable[Mapping[str, Any]], root: str | Path | None = None) -> int:
+    def replace_baseline(
+        self,
+        records: Iterable[Mapping[str, Any]],
+        root: str | Path | None = None,
+        targets: Iterable[str | Path] | None = None,
+    ) -> int:
         """Faqat to'liq skan natijasini bitta atomik tranzaksiyada almashtirish uchun."""
+        if root is not None and targets is not None:
+            raise ValueError("Etalon bir vaqtning özida ham jild, ham fayllar röyxatiga boğlanmaydi")
         normalized = []
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             if not self.verify_baseline_integrity():
                 raise PermissionError("Etalon bazasi işonçli emas; almaştiriş taqiqlandi.")
             current_root = self._baseline_root(connection)
-            effective_root = self._normalize_root(root) if root is not None else current_root
+            current_targets = self._baseline_targets(connection)
+            if root is not None:
+                effective_root: str | None = self._normalize_root(root)
+                effective_targets: list[str] | None = None
+            elif targets is not None:
+                effective_root = None
+                effective_targets = self._normalize_targets(targets)
+            else:
+                effective_root = current_root
+                effective_targets = current_targets
             for item in records:
-                path = self._normalize_baseline_path(str(item["path"]), effective_root)
+                path = self._normalize_baseline_path(
+                    str(item["path"]), effective_root, targets=effective_targets
+                )
                 digest = self._validate_digest(str(item["sha256"]))
                 size = int(item.get("size", 0))
                 mtime_ns = int(item.get("mtime_ns", 0))
@@ -275,10 +380,18 @@ class Database:
                     raise ValueError("Fayl hajmi va özgartirilgan vaqt qiymati manfiy bölişi mumkin emas")
                 normalized.append((path, digest, size, mtime_ns))
             if root is not None:
+                connection.execute("DELETE FROM security_metadata WHERE key='baseline_targets'")
                 connection.execute(
                     "INSERT INTO security_metadata(key,value) VALUES('baseline_root',?) "
                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (effective_root,),
+                )
+            elif targets is not None:
+                connection.execute("DELETE FROM security_metadata WHERE key='baseline_root'")
+                connection.execute(
+                    "INSERT INTO security_metadata(key,value) VALUES('baseline_targets',?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (json.dumps(effective_targets, ensure_ascii=False, separators=(",", ":")),),
                 )
             connection.execute("DELETE FROM baseline")
             connection.executemany("""
@@ -296,7 +409,11 @@ class Database:
             connection.execute("BEGIN IMMEDIATE")
             if not self.verify_baseline_integrity():
                 raise PermissionError("Etalon bazasi işonçli emas; özgartiriş taqiqlandi.")
-            path = self._normalize_baseline_path(path, self._baseline_root(connection))
+            path = self._normalize_baseline_path(
+                path,
+                self._baseline_root(connection),
+                targets=self._baseline_targets(connection),
+            )
             existing = self._find_baseline_row(connection, path)
             target_path = str(existing["path"]) if existing is not None else path
             connection.execute("""
@@ -325,7 +442,11 @@ class Database:
             connection.execute("BEGIN IMMEDIATE")
             if not self.verify_baseline_integrity():
                 raise PermissionError("Etalon bazasi işonçli emas; özgartiriş taqiqlandi.")
-            path = self._normalize_baseline_path(path, self._baseline_root(connection))
+            path = self._normalize_baseline_path(
+                path,
+                self._baseline_root(connection),
+                targets=self._baseline_targets(connection),
+            )
             existing = self._find_baseline_row(connection, path)
             target_path = str(existing["path"]) if existing is not None else path
             connection.execute("DELETE FROM baseline WHERE path=?", (target_path,))

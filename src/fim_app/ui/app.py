@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from fim_app.background import (
+    FILES_SCOPE_SENTINEL,
     WORKER_LOG,
     background_worker_status,
     start_background_worker,
@@ -25,15 +26,22 @@ from fim_app.config.preferences import (
 )
 from fim_app.config.settings import APP_VERSION
 from fim_app.core.alerts import AlertManager
-from fim_app.core.backups import BackupStore
+from fim_app.core.backups import BackupStore, matching_baseline_paths
 from fim_app.core.hash_engine import calculate_sha256, has_reparse_component
 from fim_app.core.monitor import FileMonitor
 from fim_app.core.risk import classify_event_risk
-from fim_app.core.scanner import scan_directory_detailed
+from fim_app.core.scanner import (
+    IntegrityFinding,
+    record_comparison_events,
+    scan_directory_detailed,
+    scan_files_detailed,
+    verify_integrity_against_baseline,
+)
 from fim_app.reports.exporter import ReportExporter
 from fim_app.security.scheduler import install_logon_task, remove_logon_task
 from fim_app.security.windows import (
     check_directory_access,
+    check_targets_access,
     is_windows_admin,
     protected_path_warning,
 )
@@ -50,7 +58,12 @@ from fim_app.ui.pages import (
     build_security_page,
     build_settings_page,
 )
-from fim_app.ui.theme import Palette, configure_styles, enable_windows_dpi_awareness
+from fim_app.ui.theme import (
+    Palette,
+    configure_styles,
+    enable_windows_dpi_awareness,
+    register_scrollable_canvas,
+)
 
 
 def _format_size(num_bytes: int) -> str:
@@ -92,15 +105,22 @@ class FIMDashboard:
         self.root.configure(bg=self.BG)
 
         self.folder = tk.StringVar(value="")
-        self.status = tk.StringVar(value="Tayyor — kuzatish uchun jild tanlang")
+        self.status = tk.StringVar(value="Tayyor — kuzatish uchun fayl yoki jild tanlang")
+        self._selection_mode: str = "folder"
+        self._selected_files: list[str] = []
+        self._selection_display: str = ""
         self.monitor: FileMonitor | None = None
         self.alert_manager = AlertManager(cooldown_seconds=self.preferences.alert_cooldown_seconds)
         self.backup_store = BackupStore(self.database.database_path.parent / "backups")
         self._event_rows: dict[int, dict[str, object]] = {}
         self._baseline_rows_cache: list[dict[str, object]] = []
+        self._last_files_comparison: dict[str, tuple[str, str]] | None = None
+        self._last_files_findings: list[IntegrityFinding] | None = None
+        self._last_files_diff_count: int | None = None
         self._active_alert: tk.Toplevel | None = None
         self._closing = False
         self._poll_after_id: str | None = None
+        self._pending_after_ids: set[str] = set()
         self.background_status = tk.StringVar(value="Fon kuzatuvi: tekshirilmoqda")
         self._background_was_active = False
         self._background_stop_requested = False
@@ -118,16 +138,35 @@ class FIMDashboard:
         self._refresh_all_views()
         self.show_screen("dashboard")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._poll_after_id = self.root.after(1200, self._poll_background_status)
+        self._poll_after_id = self._safe_after(1200, self._poll_background_status)
 
-    def _safe_after(self, delay_ms: int, callback) -> None:
+    def _safe_after(self, delay_ms: int, callback) -> str | None:
         if self._closing:
-            return
+            return None
+        holder: dict[str, str | None] = {"id": None}
+
+        def _guarded() -> None:
+            scheduled_id = holder["id"]
+            if scheduled_id is not None:
+                self._pending_after_ids.discard(scheduled_id)
+            if self._closing:
+                return
+            try:
+                if not self.root.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            callback()
+
         try:
-            if self.root.winfo_exists():
-                self.root.after(delay_ms, callback)
+            if not self.root.winfo_exists():
+                return None
+            after_id = self.root.after(delay_ms, _guarded)
+            holder["id"] = after_id
+            self._pending_after_ids.add(after_id)
+            return after_id
         except (tk.TclError, RuntimeError):
-            return
+            return None
 
     def _build_layout(self) -> None:
         shell = tk.Frame(self.root, bg=self.BG)
@@ -216,6 +255,7 @@ class FIMDashboard:
 
         nav_canvas.bind("<Configure>", _sync_nav)
         nav_inner.bind("<Configure>", _sync_nav)
+        register_scrollable_canvas(nav_canvas, nav_inner)
 
         tk.Frame(workspace, bg=self.BORDER, width=1).grid(row=0, column=0, sticky="nse")
 
@@ -375,7 +415,7 @@ class FIMDashboard:
     def _refresh_all_views(self) -> None:
         self._refresh_events()
         self._update_metrics()
-        self._refresh_monitor_page()
+        self._refresh_monitor_page(refresh_feed=False)
         self._refresh_files_page()
         self._refresh_security_page()
         self._refresh_backup_page()
@@ -450,70 +490,189 @@ class FIMDashboard:
                 parent=self.root,
             )
 
+    def _confirm_target_switch_if_monitoring(self) -> bool:
+        if self.monitor is not None:
+            if not messagebox.askyesno(
+                "Kuzatuvni almashtirish",
+                "Manzilni almashtirsangiz, hozirgi oyna ichidagi kuzatuv to‘xtaydi. Davom etasizmi?",
+                parent=self.root,
+            ):
+                return False
+            self.monitor.stop()
+            self.monitor = None
+            self.metric_state.config(text="O‘chiq", fg=self.TEXT)
+            self.mon_card_local.config(text="O‘chiq", fg=self.TEXT)
+        try:
+            background_active, _pid = background_worker_status()
+        except Exception:
+            background_active = False
+        if background_active:
+            messagebox.showinfo(
+                "Fon kuzatuvi haqida",
+                "Alohida fon jarayoni avvalgi manzilni kuzatishda davom etadi. Yangi manzil uchun uni to‘xtatib, qayta ishga tushiring.",
+                parent=self.root,
+            )
+        return True
+
+    @staticmethod
+    def _format_files_summary(paths: list[str]) -> str:
+        if len(paths) == 1:
+            return paths[0]
+        names = ", ".join(Path(item).name or item for item in paths[:3])
+        extra = "…" if len(paths) > 3 else ""
+        return f"{len(paths)} ta tanlangan fayl ({names}{extra})"
+
     def _choose_folder(self) -> None:
         selected = filedialog.askdirectory(title="Kuzatiladigan jildni tanlang", parent=self.root)
         if not selected:
             return
-        current = self.folder.get().strip()
-        if current and os.path.normcase(os.path.abspath(current)) != os.path.normcase(os.path.abspath(selected)):
-            if self.monitor is not None:
-                if not messagebox.askyesno(
-                    "Kuzatuvni almashtirish",
-                    "Jildni almashtirsangiz, hozirgi oyna ichidagi kuzatuv to‘xtaydi. Davom etasizmi?",
-                    parent=self.root,
-                ):
-                    return
-                self.monitor.stop()
-                self.monitor = None
-                self.metric_state.config(text="O‘chiq", fg=self.TEXT)
-                self.mon_card_local.config(text="O‘chiq", fg=self.TEXT)
-            try:
-                background_active, _pid = background_worker_status()
-            except Exception:
-                background_active = False
-            if background_active:
-                messagebox.showinfo(
-                    "Fon kuzatuvi haqida",
-                    "Alohida fon jarayoni avvalgi jildni kuzatishda davom etadi. Yangi jild uchun uni to‘xtatib, qayta ishga tushiring.",
-                    parent=self.root,
-                )
+        current_mode, current_value = self._resolve_ui_target_selection()
+        changing = current_mode != "folder" or (
+            isinstance(current_value, str)
+            and bool(current_value)
+            and os.path.normcase(os.path.abspath(current_value)) != os.path.normcase(os.path.abspath(selected))
+        )
+        if changing and not self._confirm_target_switch_if_monitoring():
+            return
+        self._selection_mode = "folder"
+        self._selected_files = []
+        self._selection_display = selected
         self.folder.set(selected)
+        self.status.set(f"Tanlangan jild: {selected}")
         self._refresh_security_page()
 
+    def _choose_single_file(self) -> None:
+        selected = filedialog.askopenfilename(title="Kuzatiladigan bitta faylni tanlang", parent=self.root)
+        if not selected:
+            return
+        normalized = os.path.abspath(os.path.expanduser(selected))
+        if not self._confirm_target_switch_if_monitoring():
+            return
+        self._selection_mode = "files"
+        self._selected_files = [normalized]
+        self._selection_display = normalized
+        self.folder.set(normalized)
+        self.status.set(f"Tanlangan fayl: {Path(normalized).name}")
+        self._refresh_security_page()
+
+    def _choose_multiple_files(self) -> None:
+        selected_items = filedialog.askopenfilenames(
+            title="Kuzatiladigan bir nechta faylni tanlang", parent=self.root
+        )
+        if not selected_items:
+            return
+        by_norm: dict[str, str] = {}
+        for item in selected_items:
+            abs_item = os.path.abspath(os.path.expanduser(item))
+            by_norm.setdefault(os.path.normcase(abs_item), abs_item)
+        paths = [by_norm[key] for key in sorted(by_norm)]
+        if not paths:
+            return
+        if not self._confirm_target_switch_if_monitoring():
+            return
+        summary = self._format_files_summary(paths)
+        self._selection_mode = "files"
+        self._selected_files = paths
+        self._selection_display = summary
+        self.folder.set(summary)
+        self.status.set(f"{len(paths)} ta fayl tanlandi")
+        self._refresh_security_page()
+
+    def _resolve_ui_target_selection(self) -> tuple[str | None, object]:
+        raw = self.folder.get().strip()
+        if self._selection_mode == "files" and self._selected_files and raw == self._selection_display:
+            return "files", list(self._selected_files)
+        if not raw:
+            return None, None
+        candidate = os.path.abspath(os.path.expanduser(raw))
+        if Path(candidate).is_file():
+            return "files", [candidate]
+        return "folder", raw
+
+    def _get_stored_baseline_scope(self) -> tuple[str | None, object]:
+        try:
+            return self.database.get_baseline_scope()
+        except Exception:
+            return None, None
+
+    def _format_stored_scope_label(self, scope_type: str | None, scope_value: object, *, short: bool = False) -> str:
+        if scope_type == "files" and isinstance(scope_value, list):
+            if len(scope_value) == 1:
+                only = str(scope_value[0])
+                return (Path(only).name or only) if short else f"1 ta fayl: {only}"
+            if short:
+                return f"{len(scope_value)} ta fayl"
+            preview = ", ".join(Path(str(item)).name or str(item) for item in scope_value[:3])
+            extra = "…" if len(scope_value) > 3 else ""
+            return f"{len(scope_value)} ta tanlangan fayl ({preview}{extra})"
+        if scope_type == "folder" and isinstance(scope_value, str) and scope_value:
+            if not short:
+                return scope_value
+            label = Path(scope_value).name or scope_value
+            return (label[:23] + "…") if len(label) > 26 else label
+        return "Belgilanmagan"
+
     def _scan_baseline(self) -> None:
-        folder = self.folder.get().strip()
-        if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
+        target_mode, target_value = self._resolve_ui_target_selection()
+        if target_mode is None or target_value is None:
+            messagebox.showinfo("Manzil tanlanmagan", "Avval kuzatiladigan fayl yoki jildni tanlang.", parent=self.root)
             return
-        warning = protected_path_warning(folder)
-        if warning:
-            messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
-            return
-        accessible, access_error = check_directory_access(folder)
-        if not accessible:
-            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
-            return
+        if target_mode == "files":
+            selected_paths = list(target_value)  # type: ignore[arg-type]
+            for file_path in selected_paths:
+                warning = protected_path_warning(file_path)
+                if warning:
+                    messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
+                    return
+            accessible, access_error = check_targets_access(selected_paths)
+            if not accessible:
+                messagebox.showwarning("Faylga kirish imkoni yo‘q", access_error or "Tanlangan fayllarni o‘qib bo‘lmadi.", parent=self.root)
+                return
+            new_scope_desc = self._format_files_summary(selected_paths)
+        else:
+            folder = str(target_value)
+            warning = protected_path_warning(folder)
+            if warning:
+                messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
+                return
+            accessible, access_error = check_directory_access(folder)
+            if not accessible:
+                messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
+                return
+            new_scope_desc = folder
+
         if not self.database.verify_event_integrity():
             messagebox.showerror("Nazorat jurnali ishonchsiz", "Nazorat jurnali yaxlitligi tasdiqlanmadi. Avval jurnal muammosini hal qiling.", parent=self.root)
             return
         try:
             existing_count = self.database.count_baseline()
-            has_existing_root = self.database.verify_baseline_root(folder)
+            prev_scope_type, prev_scope_value = self.database.get_baseline_scope()
         except Exception as exc:
             self._show_error(f"Etalon holatini tekshirib bo‘lmadi: {exc}")
             return
-        if (existing_count or has_existing_root) and not messagebox.askyesno(
-            "Etalonni yangilashni tasdiqlang",
-            f"Yangi etalon avvalgi ishonchli holatni almashtiradi.\n\nJild: {folder}\nMavjud etalon fayllari: {existing_count}\n\nJilddagi joriy fayllar ishonchli ekanini tekshirdingizmi?",
-            parent=self.root,
-        ):
-            return
-        self.status.set("Jild tekshirilmoqda…")
+        if existing_count > 0 or prev_scope_type is not None:
+            prev_desc = self._format_stored_scope_label(prev_scope_type, prev_scope_value, short=False)
+            if not messagebox.askyesno(
+                "Etalonni yangilashni tasdiqlang",
+                "Diqqat! Oldin saqlangan etalon mavjud va yangi etalon uni to‘liq almashtiradi.\n\n"
+                f"Avvalgi qamrov: {prev_desc}\n"
+                f"Avvalgi etalon fayllari: {existing_count}\n"
+                f"Yangi tanlov: {new_scope_desc}\n\n"
+                "Tanlangan joriy fayllar ishonchli ekanini tekshirdingizmi?",
+                parent=self.root,
+            ):
+                return
+
+        self.status.set("Tanlangan fayllar tekshirilmoqda…" if target_mode == "files" else "Jild tekshirilmoqda…")
         chunk_bytes = self.preferences.scan_chunk_size_kb * 1024
 
         def worker() -> None:
             try:
-                hashes, errors = scan_directory_detailed(folder)
+                if target_mode == "files":
+                    selected_paths = list(target_value)  # type: ignore[arg-type]
+                    hashes, errors = scan_files_detailed(selected_paths, chunk_size=chunk_bytes)
+                else:
+                    hashes, errors = scan_directory_detailed(str(target_value), chunk_size=chunk_bytes)
                 if errors:
                     details = "\n".join(f"{item.path}: {item.error}" for item in errors[:20])
                     extra = f"\n... yana {len(errors) - 20} ta xato" if len(errors) > 20 else ""
@@ -540,13 +699,20 @@ class FIMDashboard:
                     })
                 for record in records:
                     self.backup_store.store_file(record["path"], record["sha256"])
-                self.database.replace_baseline(records, root=folder)
+                if target_mode == "files":
+                    self.database.replace_baseline(records, targets=[r["path"] for r in records])
+                    event_path = records[0]["path"] if len(records) == 1 else f"{len(records)} ta tanlangan fayl"
+                    event_details = (
+                        f"Tanlangan fayllar uchun etalon yaratildi; fayllar soni={len(records)}; "
+                        f"{self._operator_context()}"
+                    )
+                else:
+                    self.database.replace_baseline(records, root=str(target_value))
+                    event_path = str(target_value)
+                    event_details = f"Etalon yaratildi; fayllar soni={len(records)}; {self._operator_context()}"
                 audit_warning = None
                 try:
-                    self.database.add_event(
-                        "BASELINE_CREATED", folder,
-                        details=f"Etalon yaratildi; fayllar soni={len(records)}; {self._operator_context()}",
-                    )
+                    self.database.add_event("BASELINE_CREATED", event_path, details=event_details)
                 except Exception as audit_error:
                     audit_warning = str(audit_error)
                 self._safe_after(0, lambda warning=audit_warning: self._scan_done(len(records), len(errors), warning))
@@ -556,6 +722,9 @@ class FIMDashboard:
         threading.Thread(target=worker, daemon=True).start()
 
     def _scan_done(self, count: int, _errors: int, audit_warning: str | None = None) -> None:
+        self._last_files_comparison = None
+        self._last_files_findings = None
+        self._last_files_diff_count = None
         self.status.set(f"Tekshirish tugadi: {count} ta fayl; xatolar yo‘q")
         self._refresh_all_views()
         if audit_warning:
@@ -572,29 +741,58 @@ class FIMDashboard:
             )
 
     def _start_monitor(self) -> None:
-        folder = self.folder.get().strip()
-        if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
+        target_mode, target_value = self._resolve_ui_target_selection()
+        if target_mode is None or target_value is None:
+            messagebox.showinfo("Manzil tanlanmagan", "Avval kuzatiladigan fayl yoki jildni tanlang.", parent=self.root)
             return
-        warning = protected_path_warning(folder)
-        if warning:
-            messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
-            return
-        accessible, access_error = check_directory_access(folder)
-        if not accessible:
-            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
-            return
+        if target_mode == "files":
+            selected_paths = list(target_value)  # type: ignore[arg-type]
+            for file_path in selected_paths:
+                warning = protected_path_warning(file_path)
+                if warning:
+                    messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
+                    return
+            accessible, access_error = check_targets_access(selected_paths)
+            if not accessible:
+                messagebox.showwarning("Faylga kirish imkoni yo‘q", access_error or "Tanlangan fayllarni o‘qib bo‘lmadi.", parent=self.root)
+                return
+            monitor_target_label = self._format_files_summary(selected_paths)
+        else:
+            folder = str(target_value)
+            warning = protected_path_warning(folder)
+            if warning:
+                messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
+                return
+            accessible, access_error = check_directory_access(folder)
+            if not accessible:
+                messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
+                return
+            monitor_target_label = folder
+
         try:
             if self.monitor:
                 self.monitor.stop()
-            self.monitor = FileMonitor(
-                folder,
-                self.database,
-                callback=lambda event: self._safe_after(0, lambda ev=event: self._on_event(ev)),
-                debounce_seconds=self.preferences.debounce_seconds,
-            )
+            if target_mode == "files":
+                self.monitor = FileMonitor(
+                    None,
+                    self.database,
+                    callback=lambda event: self._safe_after(0, lambda ev=event: self._on_event(ev)),
+                    debounce_seconds=self.preferences.debounce_seconds,
+                    target_files=list(target_value),  # type: ignore[arg-type]
+                )
+            else:
+                self.monitor = FileMonitor(
+                    str(target_value),
+                    self.database,
+                    callback=lambda event: self._safe_after(0, lambda ev=event: self._on_event(ev)),
+                    debounce_seconds=self.preferences.debounce_seconds,
+                )
             self.monitor.start()
-            self._record_ui_action("MONITOR_STARTED", folder, "Oyna ichidagi fayl kuzatuvi foydalanuvchi tomonidan boshlandi")
+            self._record_ui_action(
+                "MONITOR_STARTED",
+                monitor_target_label,
+                "Oyna ichidagi fayl kuzatuvi foydalanuvchi tomonidan boshlandi",
+            )
             self._local_monitor_failure_reported = False
             self.metric_state.config(text="Faol", fg=self.ACCENT)
             self.mon_card_local.config(text="Faol", fg=self.ACCENT)
@@ -612,18 +810,35 @@ class FIMDashboard:
 
     def _stop_monitor(self) -> None:
         if self.monitor:
-            self.monitor.stop()
-            self.monitor = None
+            try:
+                self.monitor.stop()
+            finally:
+                self.monitor = None
+            target_dir = self.folder.get().strip() or "FIM"
+            if self._closing:
+                try:
+                    self.database.add_event(
+                        "MONITOR_STOPPED",
+                        target_dir,
+                        details=f"Oyna ichidagi fayl kuzatuvi dastur yopilishida to‘xtatildi; {self._operator_context()}",
+                    )
+                except Exception:
+                    pass
+                return
             self._record_ui_action(
                 "MONITOR_STOPPED",
-                self.folder.get().strip() or "FIM",
+                target_dir,
                 "Oyna ichidagi fayl kuzatuvi foydalanuvchi tomonidan to‘xtatildi",
             )
+        if self._closing:
+            return
         self.metric_state.config(text="O‘chiq", fg=self.TEXT)
         self.mon_card_local.config(text="O‘chiq", fg=self.TEXT)
         self.status.set("Kuzatuv to‘xtatildi")
 
     def _on_event(self, event: dict[str, str | None]) -> None:
+        if self._closing:
+            return
         self._refresh_all_views()
         event_type = str(event.get("event_type") or "UNKNOWN")
         if event_type == "JOURNAL_INTEGRITY_ERROR" or (
@@ -640,7 +855,12 @@ class FIMDashboard:
                 self._show_alert(alert.title, alert.message, alert.severity)
 
     def _show_alert(self, title: str, message: str, severity: str) -> None:
-        if not self.root.winfo_exists():
+        if self._closing:
+            return
+        try:
+            if not self.root.winfo_exists():
+                return
+        except tk.TclError:
             return
         if self._active_alert is not None:
             try:
@@ -687,7 +907,7 @@ class FIMDashboard:
             events = self.database.get_events(self.preferences.event_display_limit)
         except Exception as exc:
             err_msg = f"Jurnalni o‘qib bo‘lmadi: {exc}"
-            self.table.insert("", "end", values=(0, "—", "JURNAL XATOSI", "JIDDIY", err_msg, "—"), tags=("critical",))
+            self.table.insert("", "end", values=(0, "—", "JURNAL XATOSI", "JIDDIY", "—", err_msg, "—"), tags=("critical",))
             if hasattr(self, "dashboard_events_table"):
                 self.dashboard_events_table.insert("", "end", values=("—", "JURNAL XATOSI", "JIDDIY", err_msg), tags=("critical",))
             if hasattr(self, "monitor_table"):
@@ -721,7 +941,8 @@ class FIMDashboard:
             unsigned_suffix = " [ESKI YOZUV, IMZOSIZ]" if event.get("integrity_status") == "Eski yozuv — imzosiz" else ""
             event_type_label = self._event_label(event_type) + unsigned_suffix
             risk_label = self._risk_label(risk)
-            path = event.get("path", "")
+            path = str(event.get("path", ""))
+            file_name = Path(path).name or path if path else "—"
             created_at = event.get("created_at", "")
             event_id = int(event.get("id") or 0)
             self._event_rows[event_id] = event
@@ -735,20 +956,25 @@ class FIMDashboard:
                 continue
             searchable = " ".join((
                 str(created_at), str(event_type), str(event_type_label),
-                str(risk), str(risk_label), str(path), str(digest),
+                str(risk), str(risk_label), str(file_name), str(path), str(digest),
                 str(event.get("old_sha256") or ""), str(event.get("details") or ""),
             )).lower()
             if query and query not in searchable:
                 continue
-            self.table.insert("", "end", values=(event_id, created_at, event_type_label, risk_label, path, digest), tags=(risk_tag,))
+            self.table.insert(
+                "", "end",
+                values=(event_id, created_at, event_type_label, risk_label, file_name, path, digest),
+                tags=(risk_tag,),
+            )
             visible_count += 1
 
         if visible_count == 0:
             self.table.insert(
                 "", "end",
-                values=(0, "—", "HODISA TOPILMADI", "—", "Izlash yoki xavf darajasi bo‘yicha natija topilmadi", "—"),
+                values=(0, "—", "HODISA TOPILMADI", "—", "—", "Izlash yoki xavf darajasi bo‘yicha natija topilmadi", "—"),
                 tags=("unknown",),
             )
+        self._update_event_inspector()
 
     def _update_event_inspector(self, _event=None) -> None:
         if not hasattr(self, "event_inspector_title"):
@@ -766,7 +992,7 @@ class FIMDashboard:
         except (TypeError, ValueError):
             return
         event = self._event_rows.get(event_id, {})
-        self.event_inspector_title.config(text=f"#{event_id} · {values[2]} ({values[3]}) — {values[4]}")
+        self.event_inspector_title.config(text=f"#{event_id} · {values[2]} ({values[3]}) — {values[5]}")
         old_sha = event.get("old_sha256") or "—"
         new_sha = event.get("new_sha256") or "—"
         integrity = event.get("integrity_status") or "Aniqlanmagan"
@@ -805,7 +1031,7 @@ class FIMDashboard:
             sel = self.files_table.selection()
             if sel:
                 vals = self.files_table.item(sel[0], "values")
-                if vals and vals[3]:
+                if vals and vals[3] and vals[3] != "—":
                     self.root.clipboard_clear()
                     self.root.clipboard_append(str(vals[3]))
                     self.status.set("Etalon SHA-256 xeshi buferga nusxalandi")
@@ -817,7 +1043,7 @@ class FIMDashboard:
         values = self.table.item(selection[0], "values")
         if not values or values[2] == "HODISA TOPILMADI":
             return
-        value = str(values[5] or "")
+        value = str(values[6] or "")
         if not value or value == "—":
             return
         self.root.clipboard_clear()
@@ -841,7 +1067,7 @@ class FIMDashboard:
         values = self.table.item(selection[0], "values")
         if not values or values[2] == "HODISA TOPILMADI":
             return
-        value = str(values[4] or "")
+        value = str(values[5] or "")
         if not value or value == "—":
             return
         self.root.clipboard_clear()
@@ -879,7 +1105,7 @@ class FIMDashboard:
         values = self.table.item(selection[0], "values")
         if not values or values[2] == "HODISA TOPILMADI":
             return
-        labels = ("Hodisa raqami", "Vaqt", "Hodisa turi", "Xavf darajasi", "Fayl manzili", "Yangi SHA-256 xeshi")
+        labels = ("Hodisa raqami", "Vaqt", "Hodisa turi", "Xavf darajasi", "Fayl nomi", "To‘liq manzil", "Yangi SHA-256 xeshi")
         details = "\n\n".join(f"{label}:\n{value}" for label, value in zip(labels, values))
         try:
             event = self._event_rows.get(int(values[0]), {})
@@ -932,16 +1158,26 @@ class FIMDashboard:
     ) -> None:
         try:
             baseline = self.database.get_baseline(path)
+            scope_type, scope_value = self.database.get_baseline_scope()
         except Exception as exc:
             self._show_error(f"Etalon ma’lumotini o‘qib bo‘lmadi: {exc}")
             return
         old_digest = str((baseline or {}).get("sha256") or "")
-        folder = self.folder.get().strip() or (self._get_stored_baseline_root() or "")
-        if not path or not old_digest or not folder:
-            messagebox.showwarning("Etalon ma’lumoti yetarli emas", "Oldingi xesh yoki kuzatiladigan jild aniqlanmadi.", parent=self.root)
+        if not path or not old_digest:
+            messagebox.showwarning("Etalon ma’lumoti yetarli emas", "Ushbu fayl uchun etalonda oldingi xesh topilmadi.", parent=self.root)
             return
-        if not self.database.verify_baseline_root(folder):
-            messagebox.showwarning("Jild mos emas", "Tanlangan jild ushbu etalon bilan mos emas.", parent=self.root)
+        if scope_type == "files" and isinstance(scope_value, list):
+            if not self.database.verify_baseline_targets(scope_value):
+                messagebox.showwarning("Etalon mos emas", "Tanlangan fayllar ro‘yxati imzolangan etalon bilan mos emas.", parent=self.root)
+                return
+        elif scope_type == "folder" and isinstance(scope_value, str) and scope_value:
+            selected_mode, selected_val = self._resolve_ui_target_selection()
+            folder = str(selected_val) if selected_mode == "folder" and selected_val else scope_value
+            if not self.database.verify_baseline_root(folder):
+                messagebox.showwarning("Jild mos emas", "Tanlangan jild ushbu etalon bilan mos emas.", parent=self.root)
+                return
+        else:
+            messagebox.showwarning("Etalon qamrovi aniqlanmadi", "Kuzatiladigan jild yoki tanlangan fayllar qamrovi aniqlanmadi.", parent=self.root)
             return
         if not self.database.verify_event_integrity():
             messagebox.showerror("Nazorat jurnali ishonchsiz", "Tiklash taqiqlandi: avval nazorat jurnalining HMAC yaxlitligini tekshirish zarur.", parent=self.root)
@@ -958,7 +1194,10 @@ class FIMDashboard:
         if not confirmed:
             return
         try:
-            restored = self.backup_store.restore_file(path, old_digest, folder)
+            if scope_type == "files" and isinstance(scope_value, list):
+                restored = self.backup_store.restore_file(path, old_digest, allowed_targets=scope_value)
+            else:
+                restored = self.backup_store.restore_file(path, old_digest, str(scope_value))
             event_note = (
                 f"Foydalanuvchi roziligi bilan etalon nusxasi tiklandi; dastlabki hodisa raqami={source_event_id}; {self._operator_context()}"
                 if source_event_id is not None
@@ -992,7 +1231,38 @@ class FIMDashboard:
             return None
 
     # ---- Screen 2: Real vaqt monitoringi ----
-    def _refresh_monitor_page(self) -> None:
+    def _refresh_monitor_feed(self) -> None:
+        if not hasattr(self, "monitor_table"):
+            return
+        for item in self.monitor_table.get_children():
+            self.monitor_table.delete(item)
+        try:
+            events = self.database.get_events(min(60, self.preferences.event_display_limit))
+        except Exception as exc:
+            err_msg = f"Jurnalni o‘qib bo‘lmadi: {exc}"
+            self.monitor_table.insert("", "end", values=("—", "JURNAL XATOSI", "JIDDIY", err_msg, "—"), tags=("critical",))
+            return
+        for event in events:
+            digest = event.get("new_sha256") or "—"
+            event_type = event.get("event_type", "")
+            risk = classify_event_risk(event_type)
+            risk_tag = {
+                "KRITIK": "critical",
+                "YUQORI": "high",
+                "O'RTA": "medium",
+                "PAST": "low",
+            }.get(risk, "unknown")
+            unsigned_suffix = " [ESKI YOZUV, IMZOSIZ]" if event.get("integrity_status") == "Eski yozuv — imzosiz" else ""
+            event_type_label = self._event_label(event_type) + unsigned_suffix
+            risk_label = self._risk_label(risk)
+            self.monitor_table.insert(
+                "",
+                "end",
+                values=(event.get("created_at", ""), event_type_label, risk_label, event.get("path", ""), digest),
+                tags=(risk_tag,),
+            )
+
+    def _refresh_monitor_page(self, *, refresh_feed: bool = True) -> None:
         if not hasattr(self, "mon_card_local"):
             return
         if self.monitor is not None and not self.monitor._closed and self.monitor._observer and self.monitor._observer.is_alive():
@@ -1002,6 +1272,8 @@ class FIMDashboard:
         else:
             self.mon_card_local.config(text="O‘chiq", fg=self.TEXT)
         self.mon_card_debounce.config(text=f"{self.preferences.debounce_seconds} s", fg=Palette.PURPLE)
+        if refresh_feed:
+            self._refresh_monitor_feed()
         self._refresh_worker_log_preview()
 
     def _refresh_worker_log_preview(self) -> None:
@@ -1024,13 +1296,34 @@ class FIMDashboard:
         self.worker_log_text.configure(state="disabled")
 
     # ---- Screen 3: Fayllar va papkalar ----
-    def _refresh_files_page(self, status_overrides: dict[str, tuple[str, str]] | None = None) -> None:
+    def _refresh_files_page(
+        self,
+        status_overrides: dict[str, tuple[str, str]] | None = None,
+        *,
+        preserve_comparison: bool = False,
+        findings_override: list[IntegrityFinding] | None = None,
+    ) -> None:
         if not hasattr(self, "files_table"):
             return
+        if findings_override is not None:
+            self._last_files_findings = list(findings_override)
+            self._last_files_comparison = {item.path: (item.status, item.tag) for item in findings_override}
+        elif status_overrides is not None:
+            self._last_files_comparison = dict(status_overrides)
+            self._last_files_findings = None
+        elif preserve_comparison:
+            status_overrides = self._last_files_comparison
+            findings_override = self._last_files_findings
+        else:
+            self._last_files_comparison = None
+            self._last_files_findings = None
+            self._last_files_diff_count = None
+
         for item in self.files_table.get_children():
             self.files_table.delete(item)
-        root_dir = self._get_stored_baseline_root() or "Belgilanmagan"
-        self.files_card_root.config(text=root_dir, fg=self.TEXT)
+        scope_type, scope_value = self._get_stored_baseline_scope()
+        short_root = self._format_stored_scope_label(scope_type, scope_value, short=True)
+        self.files_card_root.config(text=short_root, fg=self.TEXT)
         try:
             rows = self.database.get_all_baseline()
             self._baseline_rows_cache = rows
@@ -1045,25 +1338,43 @@ class FIMDashboard:
         total_size = sum(int(r.get("size") or 0) for r in rows)
         self.files_card_total.config(text=str(len(rows)), fg=self.ACCENT if rows else self.TEXT)
         self.files_card_size.config(text=_format_size(total_size), fg=self.TEXT)
-        if status_overrides is None:
+        if findings_override is None and status_overrides is None:
             self.files_card_changed.config(text="Tekshirilmagan", fg=Palette.YELLOW)
+        elif self._last_files_diff_count is not None:
+            self.files_card_changed.config(
+                text="0 ta farq" if self._last_files_diff_count == 0 else f"{self._last_files_diff_count} ta farq",
+                fg=self.ACCENT if self._last_files_diff_count == 0 else self.RED,
+            )
 
         query = self.files_search.get().strip().lower() if hasattr(self, "files_search") else ""
         shown = 0
-        for row in rows:
-            path = str(row["path"])
-            digest = str(row["sha256"])
-            if query and query not in path.lower() and query not in digest.lower():
-                continue
-            name = Path(path).name or path
-            size_text = _format_size(int(row.get("size") or 0))
-            updated = str(row.get("updated_at") or "—")
-            if status_overrides and path in status_overrides:
-                state_label, tag = status_overrides[path]
-            else:
-                state_label, tag = ("Bazadagi etalon", "unknown")
-            self.files_table.insert("", "end", values=(name, path, size_text, digest, updated, state_label), tags=(tag,))
-            shown += 1
+        if findings_override is not None:
+            for item in findings_override:
+                digest_display = item.expected_sha256 or item.actual_sha256 or "—"
+                if query and query not in item.path.lower() and query not in digest_display.lower() and query not in item.status.lower():
+                    continue
+                size_text = _format_size(item.size)
+                self.files_table.insert(
+                    "", "end",
+                    values=(item.name, item.path, size_text, digest_display, item.updated_at, item.status),
+                    tags=(item.tag,),
+                )
+                shown += 1
+        else:
+            for row in rows:
+                path = str(row["path"])
+                digest = str(row["sha256"])
+                if query and query not in path.lower() and query not in digest.lower():
+                    continue
+                name = Path(path).name or path
+                size_text = _format_size(int(row.get("size") or 0))
+                updated = str(row.get("updated_at") or "—")
+                if status_overrides and path in status_overrides:
+                    state_label, tag = status_overrides[path]
+                else:
+                    state_label, tag = ("Bazadagi etalon", "unknown")
+                self.files_table.insert("", "end", values=(name, path, size_text, digest, updated, state_label), tags=(tag,))
+                shown += 1
         if shown == 0:
             self.files_table.insert(
                 "", "end",
@@ -1084,39 +1395,44 @@ class FIMDashboard:
         chunk_bytes = self.preferences.scan_chunk_size_kb * 1024
 
         def worker() -> None:
-            overrides: dict[str, tuple[str, str]] = {}
-            diff_count = 0
-            for row in rows:
-                path = str(row["path"])
-                expected = str(row["sha256"])
-                target = Path(path)
-                try:
-                    if has_reparse_component(target):
-                        overrides[path] = ("Havola / Xavfli", "changed")
-                        diff_count += 1
-                    elif not target.exists():
-                        overrides[path] = ("Diskda topilmadi", "missing")
-                        diff_count += 1
-                    else:
-                        actual = calculate_sha256(target, chunk_size=chunk_bytes)
-                        if actual == expected:
-                            overrides[path] = ("Mos (Yaxlit)", "ok")
-                        else:
-                            overrides[path] = ("O‘zgargan", "changed")
-                            diff_count += 1
-                except OSError:
-                    overrides[path] = ("O‘qib bo‘lmadi", "changed")
-                    diff_count += 1
+            try:
+                findings = verify_integrity_against_baseline(self.database, chunk_size=chunk_bytes)
+                diff_count = sum(1 for item in findings if item.status != "Yaxlit")
+                journal_warning = None
+                if diff_count > 0:
+                    try:
+                        record_comparison_events(
+                            self.database,
+                            findings,
+                            details_prefix=f"Disk bilan solishtirish ({self._operator_context()})",
+                        )
+                    except Exception as exc:
+                        journal_warning = str(exc)
 
-            def finish() -> None:
-                self._refresh_files_page(status_overrides=overrides)
-                self.files_card_changed.config(
-                    text="0 ta farq" if diff_count == 0 else f"{diff_count} ta farq",
-                    fg=self.ACCENT if diff_count == 0 else self.RED,
-                )
-                self.status.set(f"Disk bilan solishtirish yakunlandi: {len(rows)} ta fayldan {diff_count} tasida farq topildi")
+                def finish() -> None:
+                    self._last_files_diff_count = diff_count
+                    self._refresh_events()
+                    self._update_metrics()
+                    self._refresh_monitor_page(refresh_feed=True)
+                    self._refresh_files_page(findings_override=findings)
+                    self._refresh_reports_page()
+                    self.files_card_changed.config(
+                        text="0 ta farq" if diff_count == 0 else f"{diff_count} ta farq",
+                        fg=self.ACCENT if diff_count == 0 else self.RED,
+                    )
+                    self.status.set(
+                        f"Disk bilan solishtirish yakunlandi: {len(findings)} ta tekshiruvdan {diff_count} tasida farq topildi"
+                    )
+                    if journal_warning:
+                        messagebox.showwarning(
+                            "Nazorat jurnaliga yozishda xato",
+                            f"Farqlar aniqlandi, ammo jurnalga yozib bo‘lmadi:\n{journal_warning}",
+                            parent=self.root,
+                        )
 
-            self._safe_after(0, finish)
+                self._safe_after(0, finish)
+            except Exception as exc:
+                self._safe_after(0, lambda error=str(exc): self._show_error(error))
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -1126,31 +1442,43 @@ class FIMDashboard:
             messagebox.showinfo("Fayl tanlanmagan", "Tekshirish uchun jadvaldan faylni tanlang.", parent=self.root)
             return
         values = self.files_table.item(selection[0], "values")
-        if not values or values[0] == "—" or values[0] == "XATO":
+        if not values or values[0] in {"—", "XATO"}:
             return
         path, expected = str(values[1]), str(values[3])
+        if str(values[5]) == "Yangi":
+            messagebox.showinfo(
+                "Yangi fayl aniqlandi",
+                f"Bu fayl joriy etalonda mavjud emas (diskda yangi paydo bo‘lgan):\n\nManzil: {path}\nSHA-256: {expected}",
+                parent=self.root,
+            )
+            return
         target = Path(path)
         try:
+            try:
+                target.lstat()
+            except FileNotFoundError:
+                messagebox.showwarning("O‘chirilgan", f"Avval mavjud bo‘lgan fayl diskda topilmadi:\n{path}", parent=self.root)
+                return
             if has_reparse_component(target):
                 raise PermissionError("Fayl yoki ota katalogi ramziy havola/maxsus yo‘naltirilgan manzilda.")
             if not target.is_file():
-                messagebox.showwarning("Fayl topilmadi", f"Fayl diskda topilmadi:\n{path}", parent=self.root)
+                messagebox.showwarning("Tekshirib bo‘lmadi", f"Manzil oddiy fayl emas:\n{path}", parent=self.root)
                 return
             actual = calculate_sha256(target, chunk_size=self.preferences.scan_chunk_size_kb * 1024)
             if actual == expected:
                 messagebox.showinfo(
-                    "Fayl yaxlitligi tasdiqlandi",
+                    "Yaxlit — o‘zgarish aniqlanmadi",
                     f"Fayl etalonga to‘liq mos keladi.\n\nManzil: {path}\nSHA-256: {actual}",
                     parent=self.root,
                 )
             else:
                 messagebox.showwarning(
-                    "Fayl o‘zgargan!",
+                    "O‘zgargan!",
                     f"Fayl xeshi etalon bilan mos kelmadi.\n\nManzil: {path}\nEtalon: {expected}\nJoriy:  {actual}",
                     parent=self.root,
                 )
         except Exception as exc:
-            self._show_error(f"Faylni tekshirib bo‘lmadi: {exc}")
+            self._show_error(f"Tekshirib bo‘lmadi: {exc}")
 
     def _restore_selected_baseline_file(self) -> None:
         selection = self.files_table.selection()
@@ -1180,9 +1508,18 @@ class FIMDashboard:
             key_ok = False
             key_msg = f"Xato: {exc}"
 
-        folder = self.folder.get().strip()
+        target_mode, target_value = self._resolve_ui_target_selection()
         storage_safe = not has_reparse_component(self.database.database_path) and not has_reparse_component(self.database.database_path.parent)
-        folder_safe = storage_safe and (not folder or not has_reparse_component(folder))
+        if target_mode == "files" and isinstance(target_value, list):
+            folder_safe = storage_safe and all(not has_reparse_component(p) for p in target_value)
+            selected_desc = self._format_files_summary(target_value)
+        else:
+            folder = str(target_value or "")
+            folder_safe = storage_safe and (not folder or not has_reparse_component(folder))
+            selected_desc = folder or "Tanlanmagan"
+
+        scope_type, scope_value = self._get_stored_baseline_scope()
+        scope_desc = self._format_stored_scope_label(scope_type, scope_value, short=False)
 
         self.sec_card_baseline.config(text="Ishonchli" if baseline_ok else "XATO", fg=self.ACCENT if baseline_ok else self.RED)
         self.sec_card_journal.config(text="Butun" if journal_ok else "XATO", fg=self.ACCENT if journal_ok else self.RED)
@@ -1193,13 +1530,13 @@ class FIMDashboard:
             f"Tekshiruv vaqti: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             "-" * 72,
             f"1. Etalon HMAC-SHA256 imzosi:      {'TASDIQLANDI' if baseline_ok else 'XATO / BUZILGAN'}",
-            f"2. Bog‘langan etalon jildi:        {self._get_stored_baseline_root() or 'Belgilanmagan'}",
+            f"2. Bog‘langan etalon qamrovi:     {scope_desc}",
             f"3. Jurnal himoya belgisi (guard):  {'TASDIQLANDI' if guard_ok else 'XATO / TOPILMADI'} ({self.database._event_guard_path})",
             f"4. Nazorat jurnali HMAC zanjiri:   {'TASDIQLANDI' if journal_ok else 'XATO / BUZILGAN'}",
             f"5. Kriptografik kalit holati:      {key_msg} ({self.database.integrity.key_path})",
             f"6. Ma’lumotlar ombori yo‘l xavfs.: {'Symlink/Reparse yo‘q' if storage_safe else 'XAVFLI HAVOLA ANIQLANDI'}",
             f"7. Windows Administrator huquqi:   {'Ha' if is_windows_admin() else 'Yo‘q (oddiy foydalanuvchi)'}",
-            f"8. Tanlangan jild:                 {folder or 'Tanlanmagan'}",
+            f"8. Tanlangan manzil:               {selected_desc}",
         ]
         self.security_diag_text.configure(state="normal")
         self.security_diag_text.delete("1.0", "end")
@@ -1207,29 +1544,38 @@ class FIMDashboard:
         self.security_diag_text.configure(state="disabled")
 
     def _audit_selected_folder_security(self) -> None:
-        folder = self.folder.get().strip()
-        if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval tekshiriladigan jildni tanlang.", parent=self.root)
+        target_mode, target_value = self._resolve_ui_target_selection()
+        if target_mode is None or target_value is None:
+            messagebox.showinfo("Manzil tanlanmagan", "Avval tekshiriladigan fayl yoki jildni tanlang.", parent=self.root)
             return
         self._run_security_diagnostics()
-        warning = protected_path_warning(folder)
-        accessible, access_err = check_directory_access(folder)
-        root_match = self.database.verify_baseline_root(folder)
+        if target_mode == "files":
+            selected_paths = list(target_value)  # type: ignore[arg-type]
+            warning = next((protected_path_warning(p) for p in selected_paths if protected_path_warning(p)), None)
+            accessible, access_err = check_targets_access(selected_paths)
+            root_match = self.database.verify_baseline_targets(selected_paths)
+            desc = self._format_files_summary(selected_paths)
+        else:
+            folder = str(target_value)
+            warning = protected_path_warning(folder)
+            accessible, access_err = check_directory_access(folder)
+            root_match = self.database.verify_baseline_root(folder)
+            desc = folder
         report = [
             "",
-            f"Tanlangan jild auditi: {folder}",
+            f"Tanlangan manzil auditi: {desc}",
             f"  - Himoyalangan tizim jildi ogohlantirishi: {warning or 'Yo‘q'}",
-            f"  - Rekursiv kirish va reparse-point auditi: {'Muvaffaqiyatli' if accessible else access_err}",
-            f"  - Etalon jildiga mosligi: {'Mos keladi' if root_match else 'Mos emas (yangi etalon kerak)'}",
+            f"  - Kirish va reparse-point auditi: {'Muvaffaqiyatli' if accessible else access_err}",
+            f"  - Etalon qamroviga mosligi: {'Mos keladi' if root_match else 'Mos emas (yangi etalon kerak)'}",
         ]
         self.security_diag_text.configure(state="normal")
         self.security_diag_text.insert("end", "\n" + "\n".join(report))
         self.security_diag_text.see("end")
         self.security_diag_text.configure(state="disabled")
         if accessible and not warning:
-            messagebox.showinfo("Jild xavfsizlik auditi", "Tanlangan jild xavfsizlik tekshiruvidan muvaffaqiyatli o‘tdi.", parent=self.root)
+            messagebox.showinfo("Xavfsizlik auditi", "Tanlangan manzil xavfsizlik tekshiruvidan muvaffaqiyatli o‘tdi.", parent=self.root)
         else:
-            messagebox.showwarning("Jild auditi natijasi", warning or access_err or "Jildda cheklov aniqlandi.", parent=self.root)
+            messagebox.showwarning("Audit natijasi", warning or access_err or "Manzilda cheklov aniqlandi.", parent=self.root)
 
     # ---- Screen 6: Zaxira nusxalari ----
     def _refresh_backup_page(self, verified_map: dict[str, str] | None = None) -> None:
@@ -1315,6 +1661,90 @@ class FIMDashboard:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _prompt_backup_target_path(self, digest: str, candidates: list[str]) -> str | None:
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Qaysi faylni tiklashni tanlang")
+        dialog.configure(bg=self.BG)
+        dialog.transient(self.root)
+        dialog.resizable(True, True)
+        dialog.geometry("680x360")
+        dialog.minsize(480, 280)
+
+        chosen: dict[str, str | None] = {"path": None}
+        wrap = tk.Frame(dialog, bg=self.BG, padx=16, pady=14)
+        wrap.pack(fill="both", expand=True)
+
+        tk.Label(
+            wrap,
+            text="Bir xil SHA-256 xeshga ega bir nechta etalon fayli topildi",
+            bg=self.BG,
+            fg=self.TEXT,
+            font=("Segoe UI Semibold", 11),
+        ).pack(anchor="w")
+        tk.Label(
+            wrap,
+            text=f"SHA-256: {digest}\nQayta tiklanadigan aniq fayl manzilini tanlang:",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=("Segoe UI", 9),
+            justify="left",
+        ).pack(anchor="w", pady=(4, 10))
+
+        list_frame = tk.Frame(wrap, bg=self.PANEL, highlightbackground=self.BORDER, highlightthickness=1)
+        list_frame.pack(fill="both", expand=True)
+        listbox = tk.Listbox(
+            list_frame,
+            bg=Palette.CARD,
+            fg=self.TEXT,
+            selectbackground="#24476a",
+            selectforeground="#ffffff",
+            relief="flat",
+            font=("Consolas", 9),
+            activestyle="none",
+        )
+        y_scr = ttk.Scrollbar(list_frame, orient="vertical", command=listbox.yview)
+        x_scr = ttk.Scrollbar(list_frame, orient="horizontal", command=listbox.xview)
+        listbox.configure(yscrollcommand=y_scr.set, xscrollcommand=x_scr.set)
+        listbox.grid(row=0, column=0, sticky="nsew")
+        y_scr.grid(row=0, column=1, sticky="ns")
+        x_scr.grid(row=1, column=0, sticky="ew")
+        list_frame.grid_rowconfigure(0, weight=1)
+        list_frame.grid_columnconfigure(0, weight=1)
+
+        for item_path in candidates:
+            listbox.insert("end", item_path)
+        listbox.selection_set(0)
+        listbox.activate(0)
+
+        def confirm(_event=None) -> None:
+            sel = listbox.curselection()
+            if not sel:
+                return
+            chosen["path"] = str(listbox.get(sel[0]))
+            dialog.destroy()
+
+        def cancel(_event=None) -> None:
+            chosen["path"] = None
+            dialog.destroy()
+
+        listbox.bind("<Double-1>", confirm)
+        dialog.bind("<Return>", confirm)
+        dialog.bind("<Escape>", cancel)
+
+        btns = tk.Frame(wrap, bg=self.BG)
+        btns.pack(fill="x", pady=(12, 0))
+        ttk.Button(btns, text="Tanlangan faylni tiklash", style="Accent.TButton", command=confirm).pack(side="right")
+        ttk.Button(btns, text="Bekor qilish", command=cancel).pack(side="right", padx=(0, 8))
+
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - dialog.winfo_width()) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - dialog.winfo_height()) // 2)
+        dialog.geometry(f"+{x}+{y}")
+        dialog.grab_set()
+        listbox.focus_set()
+        self.root.wait_window(dialog)
+        return chosen["path"]
+
     def _restore_selected_backup_snapshot(self) -> None:
         selection = self.backup_table.selection()
         if not selection:
@@ -1325,14 +1755,20 @@ class FIMDashboard:
             return
         digest = str(vals[0])
         try:
-            matching = [row["path"] for row in self.database.get_all_baseline() if row["sha256"] == digest]
+            matching = matching_baseline_paths(self.database.get_all_baseline(), digest)
         except Exception as exc:
             self._show_error(f"Etalon bazasini o‘qib bo‘lmadi: {exc}")
             return
         if not matching:
             messagebox.showwarning("Bog‘langan fayl yo‘q", "Bu zaxira nusxasi joriy etalondagi birorta faylga bog‘lanmagan.", parent=self.root)
             return
-        self._restore_baseline_path(str(matching[0]))
+        if len(matching) == 1:
+            target_path = matching[0]
+        else:
+            target_path = self._prompt_backup_target_path(digest, matching)
+            if not target_path:
+                return
+        self._restore_baseline_path(target_path)
 
     # ---- Screen 7: Hisobotlar ----
     def _refresh_reports_page(self) -> None:
@@ -1469,6 +1905,8 @@ class FIMDashboard:
 
     # ---- Metrics, Integrity, Backup Archives, Background, Autostart, Help ----
     def _poll_background_status(self) -> None:
+        if self._closing:
+            return
         if self.monitor is not None:
             observer = self.monitor._observer
             if self.monitor._closed or observer is None or not observer.is_alive():
@@ -1534,11 +1972,7 @@ class FIMDashboard:
             self.status.set(f"Fon holatini tekshirishda xato: {exc}")
         if self._closing:
             return
-        try:
-            if self.root.winfo_exists():
-                self._poll_after_id = self.root.after(3000, self._poll_background_status)
-        except (tk.TclError, RuntimeError):
-            return
+        self._poll_after_id = self._safe_after(3000, self._poll_background_status)
 
     def _update_metrics(self) -> None:
         try:
@@ -1564,7 +1998,7 @@ class FIMDashboard:
             except Exception:
                 key_ok = False
             guard_ok = self.database._verify_event_guard()
-            root_path = self._get_stored_baseline_root()
+            scope_type, scope_value = self._get_stored_baseline_scope()
             snap_count = 0
             if self.backup_store.directory.is_dir() and not has_reparse_component(self.backup_store.directory):
                 for _r, _d, files in os.walk(self.backup_store.directory, followlinks=False):
@@ -1582,9 +2016,12 @@ class FIMDashboard:
                 text=("Windows DPAPI" if os.name == "nt" else "Kalit yaroqli") if key_ok else "Kalit xatosi",
                 fg=self.ACCENT if key_ok else self.RED,
             )
+            root_label = self._format_stored_scope_label(scope_type, scope_value, short=True)
+            if len(root_label) > 28:
+                root_label = root_label[:25] + "…"
             self.dashboard_layer_labels["baseline_root"].config(
-                text=(Path(root_path).name or root_path) if root_path else "Belgilanmagan",
-                fg=self.TEXT if root_path else self.MUTED,
+                text=root_label,
+                fg=self.TEXT if scope_type is not None else self.MUTED,
             )
             self.dashboard_layer_labels["backup_count"].config(
                 text=f"{snap_count} ta .bin nusxa",
@@ -1699,24 +2136,41 @@ class FIMDashboard:
         messagebox.showerror("Dastur xatoligi", error, parent=self.root)
 
     def _start_background(self) -> None:
-        folder = self.folder.get().strip()
-        if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
+        target_mode, target_value = self._resolve_ui_target_selection()
+        if target_mode is None or target_value is None:
+            messagebox.showinfo("Manzil tanlanmagan", "Avval kuzatiladigan fayl yoki jildni tanlang.", parent=self.root)
             return
-        warning = protected_path_warning(folder)
-        if warning:
-            messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
-            return
-        accessible, access_error = check_directory_access(folder)
-        if not accessible:
-            messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
-            return
-        ok, message = start_background_worker(folder)
+        if target_mode == "files":
+            selected_paths = list(target_value)  # type: ignore[arg-type]
+            for file_path in selected_paths:
+                warning = protected_path_warning(file_path)
+                if warning:
+                    messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
+                    return
+            accessible, access_error = check_targets_access(selected_paths)
+            if not accessible:
+                messagebox.showwarning("Faylga kirish imkoni yo‘q", access_error or "Tanlangan fayllarni o‘qib bo‘lmadi.", parent=self.root)
+                return
+            worker_target = FILES_SCOPE_SENTINEL
+            audit_target = self._format_files_summary(selected_paths)
+        else:
+            folder = str(target_value)
+            warning = protected_path_warning(folder)
+            if warning:
+                messagebox.showwarning("Administrator ruxsati kerak", warning, parent=self.root)
+                return
+            accessible, access_error = check_directory_access(folder)
+            if not accessible:
+                messagebox.showwarning("Jildga kirish imkoni yo‘q", access_error or "Jildni o‘qib bo‘lmadi.", parent=self.root)
+                return
+            worker_target = folder
+            audit_target = folder
+        ok, message = start_background_worker(worker_target)
         if ok:
             self._background_stop_requested = False
             self._background_failure_reported = False
             self._background_start_requested_at = time.monotonic()
-            self._record_ui_action("BACKGROUND_START_REQUESTED", folder, "Alohida fon kuzatuvini ishga tushirish buyrug‘i yuborildi")
+            self._record_ui_action("BACKGROUND_START_REQUESTED", audit_target, "Alohida fon kuzatuvini ishga tushirish buyrug‘i yuborildi")
         self.status.set(message)
         (messagebox.showinfo if ok else messagebox.showwarning)("Fon kuzatuvi", message, parent=self.root)
 
@@ -1727,19 +2181,30 @@ class FIMDashboard:
             self._background_start_requested_at = None
             self._record_ui_action("BACKGROUND_STOP_REQUESTED", self.folder.get().strip() or "FIM", "Fon kuzatuviga to‘xtash buyrug‘i yuborildi")
         self.status.set(message)
-        messagebox.showinfo("Fon kuzatuvi", message, parent=self.root)
+        (messagebox.showinfo if ok else messagebox.showwarning)("Fon kuzatuvi", message, parent=self.root)
 
     def _install_autostart(self) -> None:
-        folder = self.folder.get().strip()
-        if not folder:
-            messagebox.showinfo("Jild tanlanmagan", "Avval kuzatiladigan jildni tanlang.", parent=self.root)
+        target_mode, target_value = self._resolve_ui_target_selection()
+        if target_mode is None or target_value is None:
+            messagebox.showinfo("Manzil tanlanmagan", "Avval kuzatiladigan fayl yoki jildni tanlang.", parent=self.root)
             return
-        if not self.database.verify_baseline_integrity() or not self.database.verify_baseline_root(folder):
-            messagebox.showwarning("Etalon mos emas", "Avval aynan shu jild uchun to‘liq etalon yarating.", parent=self.root)
-            return
-        ok, message = install_logon_task(folder)
+        if target_mode == "files":
+            selected_paths = list(target_value)  # type: ignore[arg-type]
+            if not self.database.verify_baseline_integrity() or not self.database.verify_baseline_targets(selected_paths):
+                messagebox.showwarning("Etalon mos emas", "Avval aynan shu tanlangan fayllar uchun to‘liq etalon yarating.", parent=self.root)
+                return
+            scheduler_arg = FILES_SCOPE_SENTINEL
+            audit_target = self._format_files_summary(selected_paths)
+        else:
+            folder = str(target_value)
+            if not self.database.verify_baseline_integrity() or not self.database.verify_baseline_root(folder):
+                messagebox.showwarning("Etalon mos emas", "Avval aynan shu jild uchun to‘liq etalon yarating.", parent=self.root)
+                return
+            scheduler_arg = folder
+            audit_target = folder
+        ok, message = install_logon_task(scheduler_arg)
         if ok:
-            self._record_ui_action("AUTOSTART_ENABLED", folder, "Windows tizimiga kirishda avtomatik boshlash vazifasi yaratildi")
+            self._record_ui_action("AUTOSTART_ENABLED", audit_target, "Windows tizimiga kirishda avtomatik boshlash vazifasi yaratildi")
         self.status.set(message)
         (messagebox.showinfo if ok else messagebox.showwarning)("Avtomatik boshlash", message, parent=self.root)
 
@@ -1774,8 +2239,14 @@ class FIMDashboard:
         """Dastur ichidagi batafsil, bo‘limlarga ajratilgan o‘zbekcha qo‘llanma."""
         window = tk.Toplevel(self.root)
         window.title("Foydalanish qo‘llanmasi — Integrex (FIM)")
-        window.geometry("1000x680")
-        window.minsize(820, 560)
+        screen_w = max(800, int(self.root.winfo_screenwidth() or 1366))
+        screen_h = max(600, int(self.root.winfo_screenheight() or 768))
+        win_w = min(1000, max(760, int(screen_w * 0.84)))
+        win_h = min(680, max(520, int(screen_h * 0.82)))
+        min_w = min(760, max(640, int(screen_w * 0.60)))
+        min_h = min(520, max(440, int(screen_h * 0.60)))
+        window.geometry(f"{win_w}x{win_h}")
+        window.minsize(min_w, min_h)
         window.configure(bg=self.BG)
         window.transient(self.root)
         window.update_idletasks()
@@ -1789,10 +2260,12 @@ class FIMDashboard:
         hero.pack(fill="x", padx=18, pady=(18, 12))
         tk.Label(hero, text="INTEGRIX (FIM)  /  FOYDALANISH QO‘LLANMASI", bg="#123b38", fg=self.ACCENT, font=("Segoe UI Semibold", 10)).pack(anchor="w")
         tk.Label(hero, text="Fayllaringiz yaxlitligini nazorat qiling", bg="#123b38", fg="#ffffff", font=("Segoe UI Semibold", 20)).pack(anchor="w", pady=(6, 4))
-        tk.Label(
+        hero_sub = tk.Label(
             hero, text="9 ta ekran, tugmalar izohi, xavfsizlik tavsiyalari va klaviatura yorliqlari.",
-            bg="#123b38", fg="#c3d9d5", font=("Segoe UI", 9), wraplength=930, justify="left",
-        ).pack(anchor="w")
+            bg="#123b38", fg="#c3d9d5", font=("Segoe UI", 9), wraplength=win_w - 88, justify="left",
+        )
+        hero_sub.pack(anchor="w", fill="x")
+        hero.bind("<Configure>", lambda e: hero_sub.configure(wraplength=max(320, e.width - 48)))
 
         body = tk.Frame(window, bg=self.BG)
         body.pack(fill="both", expand=True, padx=18, pady=(0, 12))
@@ -1802,11 +2275,11 @@ class FIMDashboard:
         pages = [
             ("Boshlash", [
                 ("Dastur nima qiladi?",
-                 "Integrex (FIM) tanlangan jilddagi fayllarni tekshiradi, ularning SHA-256 xeshlarini etalon sifatida saqlaydi va keyingi o‘zgarishlarni aniqlaydi. Fayl o‘zgartirilsa, o‘chirilsa yoki joyi almashtirilsa, hodisa HMAC bilan imzolangan nazorat jurnaliga yoziladi."),
-                ("1-qadam — jild tanlash",
-                 "«Jildni tanlash» tugmasini bosing va kuzatmoqchi bo‘lgan jildni belgilang."),
+                 "Integrex (FIM) tanlangan bitta fayl, bir nechta fayl yoki butun jilddagi fayllarni tekshiradi, ularning SHA-256 xeshlarini etalon sifatida saqlaydi va keyingi o‘zgarishlarni aniqlaydi. Fayl o‘zgartirilsa, o‘chirilsa yoki yangi fayl qo‘shilsa, hodisa HMAC bilan imzolangan nazorat jurnaliga yoziladi."),
+                ("1-qadam — fayl yoki jild tanlash",
+                 "«Bitta fayl…», «Bir nechta fayl…» yoki «Jildni tanlash» tugmalaridan birini bosib kuzatmoqchi bo‘lgan manzilni belgilang."),
                 ("2-qadam — etalon yaratish (F2)",
-                 "«Etalon yaratish» tugmasini bosing. Dastur barcha fayllarning SHA-256 xeshini hisoblaydi va tiklash uchun zaxira omboriga saqlaydi."),
+                 "«Etalon yaratish» tugmasini bosing. Dastur tanlangan fayllarning SHA-256 xeshini hisoblaydi va tiklash uchun zaxira omboriga saqlaydi."),
                 ("3-qadam — kuzatuvni boshlash (F6)",
                  "«Kuzatuvni boshlash» tugmasini bosing. Oyna ochiq turganida haqiqiy vaqtda kuzatuv ishlaydi; yopilgandan keyin ham davom etishi uchun fon kuzatuvidan foydalaning (F7)."),
             ]),
@@ -1876,11 +2349,14 @@ class FIMDashboard:
     def _on_close(self) -> None:
         self._closing = True
         if self._poll_after_id is not None:
+            self._pending_after_ids.add(self._poll_after_id)
+            self._poll_after_id = None
+        for after_id in list(self._pending_after_ids):
             try:
-                self.root.after_cancel(self._poll_after_id)
+                self.root.after_cancel(after_id)
             except tk.TclError:
                 pass
-            self._poll_after_id = None
+        self._pending_after_ids.clear()
         if self._active_alert is not None:
             try:
                 if self._active_alert.winfo_exists():

@@ -1,4 +1,4 @@
-"""Windows Task Scheduler orqali tizimga kirişda worker'ni işga tuşiriş."""
+"""Windows Task Scheduler orqali tizimga kirishda worker'ni ishga tushirish."""
 from __future__ import annotations
 
 import os
@@ -17,7 +17,7 @@ def _validated_directory(directory: str | Path) -> Path:
     if not path.is_dir():
         raise NotADirectoryError(f"Kuzatiladigan jild topilmadi: {path}")
     if has_reparse_component(path):
-        raise PermissionError("Ramziy havola, ulaniş jildi yoki maxsus yönaltirilgan jildni avtomatik kuzatiş xavfsizlik sababli taqiqlangan.")
+        raise PermissionError("Ramziy havola, ulanish jildi yoki maxsus yo‘naltirilgan jildni avtomatik kuzatish xavfsizlik sababli taqiqlangan.")
     return path
 
 
@@ -26,16 +26,19 @@ def install_logon_task(directory: str | Path) -> tuple[bool, str]:
     if os.name != "nt":
         return False, "Windows vazifalar rejalashtirgichi bilan bog‘lanish faqat Windows tizimida mavjud."
     try:
-        target = _validated_directory(directory)
+        if str(directory) == "@tanlangan-fayllar":
+            target_arg = "@tanlangan-fayllar"
+        else:
+            target_arg = str(_validated_directory(directory))
         project_root = Path(__file__).resolve().parents[3]
         entry = project_root / "run.py"
         if getattr(sys, "frozen", False):
-            action = f'"{sys.executable}" --fon-kuzatuvi "{target}"'
+            action = f'"{sys.executable}" --fon-kuzatuvi "{target_arg}"'
         else:
             python = Path(sys.executable)
             pythonw = python.with_name("pythonw.exe")
             executable = pythonw if pythonw.exists() else python
-            action = f'"{executable}" "{entry}" --fon-kuzatuvi "{target}"'
+            action = f'"{executable}" "{entry}" --fon-kuzatuvi "{target_arg}"'
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         # Avvalgi inglizcha nomdagi vazifa qolib ketmasligi uchun uni yangisini
         # yaratishdan oldin imkon qadar olib tashlaymiz.

@@ -49,11 +49,13 @@ def build_dashboard_page(app, parent: tk.Frame) -> None:
     path_row = tk.Frame(ctrl, bg=Palette.PANEL)
     path_row.pack(fill="x", pady=(0, 8))
     tk.Label(
-        path_row, text="JILD MANZILI", bg=Palette.PANEL, fg=Palette.MUTED,
+        path_row, text="TANLANGAN MANZIL", bg=Palette.PANEL, fg=Palette.MUTED,
         font=("Segoe UI Semibold", 8),
     ).pack(side="left", padx=(0, 8))
     ttk.Entry(path_row, textvariable=app.folder).pack(side="left", fill="x", expand=True)
-    ttk.Button(path_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(8, 0))
+    ttk.Button(path_row, text="Bitta fayl…", command=app._choose_single_file).pack(side="left", padx=(8, 0))
+    ttk.Button(path_row, text="Bir nechta fayl…", command=app._choose_multiple_files).pack(side="left", padx=(6, 0))
+    ttk.Button(path_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(6, 0))
 
     actions = tk.Frame(ctrl, bg=Palette.PANEL)
     actions.pack(fill="x", pady=(0, 8))
@@ -189,9 +191,11 @@ def build_monitor_page(app, parent: tk.Frame) -> None:
 
     folder_row = tk.Frame(ctrl, bg=Palette.PANEL)
     folder_row.pack(fill="x", pady=(0, 8))
-    tk.Label(folder_row, text="KUZATILADIGAN JILD", bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(side="left", padx=(0, 8))
+    tk.Label(folder_row, text="KUZATILADIGAN MANZIL", bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(side="left", padx=(0, 8))
     ttk.Entry(folder_row, textvariable=app.folder).pack(side="left", fill="x", expand=True)
-    ttk.Button(folder_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(8, 0))
+    ttk.Button(folder_row, text="Bitta fayl…", command=app._choose_single_file).pack(side="left", padx=(8, 0))
+    ttk.Button(folder_row, text="Bir nechta fayl…", command=app._choose_multiple_files).pack(side="left", padx=(6, 0))
+    ttk.Button(folder_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(6, 0))
 
     btn_row1 = tk.Frame(ctrl, bg=Palette.PANEL)
     btn_row1.pack(fill="x", pady=(0, 6))

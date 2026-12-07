@@ -19,6 +19,20 @@ def _valid_digest(value: str) -> str:
     return digest
 
 
+def matching_baseline_paths(baseline_rows, digest: str) -> list[str]:
+    """Bir xil SHA-256 qiymatiga ega barcha etalon fayl manzillarini tartibli qaytaradi."""
+    expected = _valid_digest(digest)
+    seen: set[str] = set()
+    matches: list[str] = []
+    for row in baseline_rows:
+        row_digest = str(row.get("sha256") or "").strip().lower()
+        path = str(row.get("path") or "")
+        if row_digest == expected and path and path not in seen:
+            seen.add(path)
+            matches.append(path)
+    return matches
+
+
 def _copy_and_hash(source: Path, destination_stream, chunk_size: int = 1024 * 1024) -> str:
     """Manba faylni NOFOLLOW handle orqali nusxalaydi va descriptor identifikatorini tekşiradi."""
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -133,20 +147,38 @@ class BackupStore:
         self,
         destination: str | Path,
         expected_digest: str,
-        monitored_root: str | Path,
+        monitored_root: str | Path | None = None,
+        *,
+        allowed_targets=None,
     ) -> Path:
-        """Faqat etalon asosiy jildi içiga, tasdiqlangan SHA-256 nusxasini atomik tiklaydi."""
+        """Faqat etalon qamrovi içiga, tasdiqlangan SHA-256 nusxasini atomik tiklaydi."""
+        if monitored_root is None and allowed_targets is None:
+            raise ValueError("Tiklaş uçun kuzatiladigan jild yoki ruxsat etilgan fayllar röyxati körsatilişi kerak")
+        if monitored_root is not None and allowed_targets is not None:
+            raise ValueError("Tiklaş qamrovi bir vaqtda ham jild, ham fayllar röyxati bölişi mumkin emas")
         expected = _valid_digest(expected_digest)
-        root = Path(os.path.abspath(os.fspath(monitored_root)))
-        target = Path(os.path.abspath(os.fspath(destination)))
-        if has_reparse_component(root) or not root.is_dir():
-            raise PermissionError("Kuzatiladigan asosiy jild xavfsiz yoki mavjud emas")
-        try:
-            common = os.path.normcase(os.path.commonpath((str(root), str(target))))
-        except ValueError as exc:
-            raise ValueError("Tiklaş manzili kuzatiladigan jilddan taşqarida") from exc
-        if common != os.path.normcase(str(root)) or os.path.normcase(str(target)) == os.path.normcase(str(root)):
-            raise ValueError("Tiklaş manzili kuzatiladigan jild içida bölişi kerak")
+        target = Path(os.path.abspath(os.path.expanduser(os.fspath(destination))))
+        if monitored_root is not None:
+            root = Path(os.path.abspath(os.fspath(monitored_root)))
+            if has_reparse_component(root) or not root.is_dir():
+                raise PermissionError("Kuzatiladigan asosiy jild xavfsiz yoki mavjud emas")
+            try:
+                common = os.path.normcase(os.path.commonpath((str(root), str(target))))
+            except ValueError as exc:
+                raise ValueError("Tiklaş manzili kuzatiladigan jilddan taşqarida") from exc
+            if common != os.path.normcase(str(root)) or os.path.normcase(str(target)) == os.path.normcase(str(root)):
+                raise ValueError("Tiklaş manzili kuzatiladigan jild içida bölişi kerak")
+        else:
+            allowed_norms = {
+                os.path.normcase(os.path.abspath(os.path.expanduser(os.fspath(item))))
+                for item in allowed_targets
+            }
+            if has_reparse_component(target.parent) or has_reparse_component(target):
+                raise PermissionError("Tiklaş manzili ramziy havola, ulaniş jildi yoki maxsus yönaltirilgan manzil orqali ötadi")
+            target_norm = os.path.normcase(str(target))
+            resolved_norm = os.path.normcase(str(target.resolve(strict=False)))
+            if target_norm not in allowed_norms and resolved_norm not in allowed_norms:
+                raise ValueError("Tiklaş manzili tanlangan etalon fayllari röyxatidan taşqarida")
         if has_reparse_component(target.parent) or has_reparse_component(target):
             raise PermissionError("Tiklaş manzili ramziy havola, ulaniş jildi yoki maxsus yönaltirilgan manzil orqali ötadi")
         target.parent.mkdir(parents=True, exist_ok=True)

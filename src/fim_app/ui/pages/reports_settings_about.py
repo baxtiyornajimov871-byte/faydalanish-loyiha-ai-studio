@@ -252,7 +252,15 @@ def build_about_page(app, parent: tk.Frame) -> None:
         row = tk.Frame(sys_card, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
         row.pack(fill="x", pady=3)
         tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=5)
-        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8)).pack(side="right", padx=10, pady=5)
+        val_lbl = tk.Label(
+            row, text=v, bg=Palette.CARD, fg=Palette.TEXT,
+            font=("Consolas", 8), justify="right", anchor="e", wraplength=260,
+        )
+        val_lbl.pack(side="right", fill="x", expand=True, padx=10, pady=5)
+        row.bind(
+            "<Configure>",
+            lambda e, target_lbl=val_lbl: target_lbl.configure(wraplength=max(140, e.width - 175)),
+        )
 
     bottom_outer, bottom = create_card_panel(content, padding_x=14, padding_y=12)
     bottom_outer.pack(fill="both", expand=True)

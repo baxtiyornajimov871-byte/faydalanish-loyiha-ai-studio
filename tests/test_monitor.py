@@ -420,3 +420,69 @@ def test_monitor_event_deduplication_cache_has_a_hard_limit(tmp_path: Path) -> N
         monitor._record("DELETED", str(tmp_path / f"removed-{index}.txt"), None)
     assert len(monitor._recent_events) <= 2048
     monitor.stop()
+
+
+def test_move_from_outside_into_monitored_root_queues_created_event(tmp_path: Path, monkeypatch) -> None:
+    watched = tmp_path / "watched"
+    outside = tmp_path / "outside.txt"
+    watched.mkdir()
+    outside.write_text("external", encoding="utf-8")
+    inside_dest = watched / "imported.txt"
+    inside_dest.write_text("external", encoding="utf-8")
+
+    monitor = FileMonitor(watched)
+    queued = []
+    monkeypatch.setattr(monitor, "_queue", lambda event_type, path, delay=None: queued.append((event_type, path)))
+    monitor._moved(str(outside), str(inside_dest))
+    assert queued == [("CREATED", str(inside_dest.resolve()))]
+    monitor.stop()
+
+
+def test_monitor_processes_large_file_creation_and_modification(tmp_path: Path) -> None:
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    target = watched / "large_payload.bin"
+    payload_v1 = b"A" * (2 * 1024 * 1024 + 123)
+    target.write_bytes(payload_v1)
+
+    database = Database(tmp_path / "fim.db", BaselineIntegrity(tmp_path / "secret.key"))
+    database.initialize()
+    database.replace_baseline([], root=watched)
+
+    recorded = []
+    monitor = FileMonitor(watched, database, callback=recorded.append)
+    monitor._process("CREATED", str(target))
+    events = database.get_events(5)
+    assert events[0]["event_type"] == "CREATED"
+    assert events[0]["new_sha256"] == hashlib.sha256(payload_v1).hexdigest()
+
+    payload_v2 = b"B" * (2 * 1024 * 1024 + 456)
+    target.write_bytes(payload_v2)
+    monitor._process("MODIFIED", str(target))
+    events_after = database.get_events(5)
+    assert events_after[0]["event_type"] == "MODIFIED"
+    assert events_after[0]["old_sha256"] == hashlib.sha256(payload_v1).hexdigest()
+    assert events_after[0]["new_sha256"] == hashlib.sha256(payload_v2).hexdigest()
+    monitor.stop()
+
+
+def test_monitor_stop_and_restart_resets_overflow_state_cleanly(tmp_path: Path) -> None:
+    watched = tmp_path / "watched"
+    watched.mkdir()
+    database = Database(tmp_path / "fim.db", BaselineIntegrity(tmp_path / "secret.key"))
+    database.initialize()
+    database.replace_baseline([], root=watched)
+
+    monitor = FileMonitor(watched, database)
+    monitor._overflow_reported = True
+    monitor._retry_counts["x"] = 2
+    monitor.start()
+    assert not monitor._closed
+    assert not monitor._overflow_reported
+    assert monitor._retry_counts == {}
+    monitor.stop()
+    assert monitor._closed
+    # Restart after stop must recreate executor cleanly
+    monitor.start()
+    assert not monitor._closed
+    monitor.stop()

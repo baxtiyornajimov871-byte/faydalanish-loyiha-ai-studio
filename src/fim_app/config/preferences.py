@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import tempfile
 from dataclasses import asdict, dataclass
@@ -21,8 +22,12 @@ class AppPreferences:
     popup_alerts_enabled: bool = True
 
     def normalized(self) -> "AppPreferences":
-        debounce = min(max(float(self.debounce_seconds), 0.1), 10.0)
-        cooldown = min(max(float(self.alert_cooldown_seconds), 0.0), 3600.0)
+        raw_debounce = float(self.debounce_seconds)
+        raw_cooldown = float(self.alert_cooldown_seconds)
+        if not math.isfinite(raw_debounce) or not math.isfinite(raw_cooldown):
+            raise ValueError("Kuzatuv va ogohlantirish vaqtlari chekli son bo‘lishi kerak.")
+        debounce = min(max(raw_debounce, 0.1), 10.0)
+        cooldown = min(max(raw_cooldown, 0.0), 3600.0)
         limit = min(max(int(self.event_display_limit), 50), 2000)
         chunk_kb = min(max(int(self.scan_chunk_size_kb), 64), 8192)
         return AppPreferences(
@@ -38,12 +43,19 @@ def default_preferences_path() -> Path:
     return _data_home() / "ui_settings.json"
 
 
+def _reject_nonfinite_json_constant(token: str) -> None:
+    raise ValueError(f"JSON faylida yaroqsiz son qiymati: {token}")
+
+
 def load_preferences(path: str | Path | None = None) -> AppPreferences:
     target = Path(os.path.abspath(os.path.expanduser(os.fspath(path or default_preferences_path()))))
     if not target.is_file() or has_reparse_component(target):
         return AppPreferences()
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
+        raw = json.loads(
+            target.read_text(encoding="utf-8"),
+            parse_constant=_reject_nonfinite_json_constant,
+        )
         if not isinstance(raw, dict):
             return AppPreferences()
         return AppPreferences(
@@ -68,7 +80,14 @@ def save_preferences(preferences: AppPreferences, path: str | Path | None = None
     temp = Path(temp_name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
-            json.dump(asdict(clean), stream, ensure_ascii=False, indent=2, sort_keys=True)
+            json.dump(
+                asdict(clean),
+                stream,
+                ensure_ascii=False,
+                indent=2,
+                sort_keys=True,
+                allow_nan=False,
+            )
             stream.flush()
             os.fsync(stream.fileno())
         _restrict_acl(temp)

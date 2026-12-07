@@ -224,3 +224,72 @@ def test_prepare_startup_database_aborts_without_blank_db_if_migration_fails(tmp
     assert len(errors) == 1
     assert not target_db.exists()
     assert (legacy_dir / "fim.db").is_file()
+
+
+def test_repeated_startup_after_migration_does_not_duplicate_or_reprompt(tmp_path: Path) -> None:
+    legacy_dir, target_dir, watched, _sample, _digest, _bytes = _seed_legacy_environment(tmp_path)
+    target_db = target_dir / "fim.db"
+
+    migrated = prepare_startup_database(
+        target_db,
+        legacy_dir=legacy_dir,
+        target_dir=target_dir,
+        consent_prompt=lambda _candidate: True,
+        on_info=lambda _result: None,
+    )
+    assert migrated is not None
+    assert migrated.count_events() == 1
+
+    # Ikkinchi ishga tushirishda nomzod chiqmasligi va mavjud baza saqlanishi kerak.
+    assert detect_legacy_migration_candidate(legacy_dir=legacy_dir, target_dir=target_dir) is None
+    prompt_called = {"count": 0}
+
+    def fail_if_prompted(_candidate):
+        prompt_called["count"] += 1
+        return True
+
+    reopened = prepare_startup_database(
+        target_db,
+        legacy_dir=legacy_dir,
+        target_dir=target_dir,
+        consent_prompt=fail_if_prompted,
+    )
+    assert reopened is not None
+    assert prompt_called["count"] == 0
+    assert reopened.count_baseline() == 1
+    assert reopened.count_events() == 1
+    assert reopened.verify_baseline_root(watched)
+
+
+def test_migration_windows_process_and_mutex_checks_propagate_access_denied(monkeypatch) -> None:
+    from fim_app.security import migration
+
+    class FakeKernel32:
+        class OpenProcess:
+            argtypes = []
+            restype = None
+            def __new__(cls, *_args):
+                return 0
+        class GetExitCodeProcess:
+            argtypes = []
+            restype = None
+        class CloseHandle:
+            argtypes = []
+            restype = None
+        class CreateMutexW:
+            argtypes = []
+            restype = None
+            def __new__(cls, *_args):
+                return 0
+
+    monkeypatch.setattr(migration, "os", type("FakeOS", (), {
+        "name": "nt", "path": migration.os.path, "fspath": migration.os.fspath,
+    })())
+    monkeypatch.setattr(migration.ctypes, "WinDLL", lambda *_a, **_kw: FakeKernel32(), raising=False)
+    monkeypatch.setattr(migration.ctypes, "set_last_error", lambda _v: None, raising=False)
+    monkeypatch.setattr(migration.ctypes, "get_last_error", lambda: 5, raising=False)
+
+    with pytest.raises(PermissionError):
+        migration._pid_is_running(1234)
+    with pytest.raises(PermissionError):
+        migration._worker_mutex_is_active()

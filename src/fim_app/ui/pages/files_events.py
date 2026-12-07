@@ -41,9 +41,11 @@ def build_files_page(app, parent: tk.Frame) -> None:
     app.files_search = tk.StringVar(value="")
     search = ttk.Entry(top_row, textvariable=app.files_search)
     search.pack(side="left", fill="x", expand=True)
-    search.bind("<KeyRelease>", lambda _e: app._refresh_files_page())
-    ttk.Button(top_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(8, 0))
-    ttk.Button(top_row, text="Etalon yaratish (F2)", style="Accent.TButton", command=app._scan_baseline).pack(side="left", padx=(8, 0))
+    search.bind("<KeyRelease>", lambda _e: app._refresh_files_page(preserve_comparison=True))
+    ttk.Button(top_row, text="Bitta fayl…", command=app._choose_single_file).pack(side="left", padx=(8, 0))
+    ttk.Button(top_row, text="Bir nechta fayl…", command=app._choose_multiple_files).pack(side="left", padx=(6, 0))
+    ttk.Button(top_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(6, 0))
+    ttk.Button(top_row, text="Etalon yaratish (F2)", style="Accent.TButton", command=app._scan_baseline).pack(side="left", padx=(6, 0))
 
     action_row = tk.Frame(bar, bg=Palette.PANEL)
     action_row.pack(fill="x")
@@ -80,6 +82,7 @@ def build_files_page(app, parent: tk.Frame) -> None:
     app.files_table.tag_configure("ok", foreground=Palette.ACCENT)
     app.files_table.tag_configure("changed", foreground="#ff7188", background="#281b2a")
     app.files_table.tag_configure("missing", foreground=Palette.YELLOW)
+    app.files_table.tag_configure("new", foreground=Palette.BLUE)
     app.files_table.tag_configure("unknown", foreground=Palette.MUTED)
     app.files_table.bind("<Double-1>", lambda _e: app._verify_selected_baseline_file())
 
@@ -134,15 +137,16 @@ def build_events_page(app, parent: tk.Frame) -> None:
 
     table_wrap = tk.Frame(section, bg=Palette.PANEL)
     table_wrap.pack(fill="both", expand=True)
-    columns = ("event_id", "time", "type", "risk", "path", "hash")
+    columns = ("event_id", "time", "type", "risk", "file_name", "path", "hash")
     app.table = ttk.Treeview(table_wrap, columns=columns, show="headings", selectmode="browse", height=10)
     headings = [
         ("event_id", "RAQAM", 0),
         ("time", "SANA VA VAQT", 145),
         ("type", "HODISA TURI", 165),
-        ("risk", "XAVF DARAJASI", 110),
-        ("path", "FAYL MANZILI", 340),
-        ("hash", "SHA-256", 210),
+        ("risk", "XAVF DARAJASI", 105),
+        ("file_name", "FAYL NOMI", 150),
+        ("path", "TO‘LIQ MANZIL", 310),
+        ("hash", "SHA-256", 200),
     ]
     for column, title, width in headings:
         app.table.heading(column, text=title)

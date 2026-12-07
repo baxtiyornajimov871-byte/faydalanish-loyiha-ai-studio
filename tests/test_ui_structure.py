@@ -72,9 +72,15 @@ class UIStructureTests(unittest.TestCase):
         self.assertIn("FIMDashboard", defined_classes)
         for required_method in (
             "show_screen",
+            "_choose_folder",
+            "_choose_single_file",
+            "_choose_multiple_files",
+            "_resolve_ui_target_selection",
             "_scan_baseline",
             "_start_monitor",
             "_stop_monitor",
+            "_refresh_monitor_page",
+            "_refresh_monitor_feed",
             "_compare_files_with_disk",
             "_verify_selected_baseline_file",
             "_restore_selected_baseline_file",
@@ -83,6 +89,7 @@ class UIStructureTests(unittest.TestCase):
             "_run_security_diagnostics",
             "_audit_selected_folder_security",
             "_verify_all_backup_snapshots",
+            "_prompt_backup_target_path",
             "_restore_selected_backup_snapshot",
             "_export_secure_backup",
             "_verify_secure_backup",
@@ -93,6 +100,15 @@ class UIStructureTests(unittest.TestCase):
             "_show_help",
         ):
             self.assertIn(required_method, app_methods)
+
+        dash_text = (ui_dir / "pages" / "dashboard_monitor.py").read_text(encoding="utf-8")
+        files_events_text = (ui_dir / "pages" / "files_events.py").read_text(encoding="utf-8")
+        self.assertIn("Bitta fayl…", dash_text)
+        self.assertIn("Bir nechta fayl…", dash_text)
+        self.assertIn("Bitta fayl…", files_events_text)
+        self.assertIn("Bir nechta fayl…", files_events_text)
+        self.assertIn("FAYL NOMI", files_events_text)
+        self.assertIn("TO‘LIQ MANZIL", files_events_text)
 
     def test_nav_items_define_all_nine_screens_in_order(self) -> None:
         pages_init = (SRC_DIR / "fim_app" / "ui" / "pages" / "__init__.py").read_text(encoding="utf-8")
@@ -183,14 +199,151 @@ class UIStructureTests(unittest.TestCase):
         self.assertIn("enable_windows_dpi_awareness", app_text)
         self.assertIn("winfo_screenwidth", app_text)
         self.assertIn("_safe_after", app_text)
+        self.assertIn("_pending_after_ids", app_text)
+        self.assertIn("register_scrollable_canvas", app_text)
         self.assertIn("create_scrollable_page", theme_text)
+        self.assertIn("install_scroll_router", theme_text)
+        self.assertIn("_integrex_scroll_router_installed", theme_text)
+        self.assertIn("<Button-4>", theme_text)
+        self.assertIn("<Button-5>", theme_text)
+        self.assertNotIn("unbind_all", theme_text)
         self.assertIn("GetExitCodeProcess", bg_text)
+        self.assertNotIn('getattr(subprocess, "DETACHED_PROCESS"', bg_text)
         for rel in (
             "security/baseline.py",
             "storage/database.py",
             "security/scheduler.py",
         ):
             self.assertIn("CREATE_NO_WINDOW", (SRC_DIR / "fim_app" / rel).read_text(encoding="utf-8"))
+
+    def test_scroll_router_and_dpi_awareness_logic(self) -> None:
+        import types
+
+        try:
+            import tkinter as tk
+            from tkinter import ttk
+            from fim_app.ui import theme
+        except ImportError:
+            # Tkinter yo'q muhitlarda ham theme.py ichidagi sof mantiqiy marshrutizator va
+            # non-Windows DPI himoyasini mustaqil sinaymiz (real GUI o'rnini bosmaydi).
+            class _FakeBase:
+                pass
+
+            class _FakeTreeview(_FakeBase):
+                pass
+
+            class _FakeText(_FakeBase):
+                pass
+
+            class _FakeListbox(_FakeBase):
+                pass
+
+            class _FakeCombobox(_FakeBase):
+                pass
+
+            fake_tk = types.ModuleType("tkinter")
+            fake_tk.Tk = object
+            fake_tk.Misc = object
+            fake_tk.Frame = object
+            fake_tk.Widget = object
+            fake_tk.Label = object
+            fake_tk.Canvas = object
+            fake_tk.Text = _FakeText
+            fake_tk.Listbox = _FakeListbox
+            fake_tk.TclError = RuntimeError
+            fake_ttk = types.ModuleType("tkinter.ttk")
+            fake_ttk.Treeview = _FakeTreeview
+            fake_ttk.Combobox = _FakeCombobox
+            fake_tk.ttk = fake_ttk
+
+            prev_tk = sys.modules.get("tkinter")
+            prev_ttk = sys.modules.get("tkinter.ttk")
+            sys.modules["tkinter"] = fake_tk
+            sys.modules["tkinter.ttk"] = fake_ttk
+            try:
+                import importlib
+                theme = importlib.import_module("fim_app.ui.theme")
+            finally:
+                if prev_tk is None:
+                    sys.modules.pop("tkinter", None)
+                else:
+                    sys.modules["tkinter"] = prev_tk
+                if prev_ttk is None:
+                    sys.modules.pop("tkinter.ttk", None)
+                else:
+                    sys.modules["tkinter.ttk"] = prev_ttk
+            tk = fake_tk
+            ttk = fake_ttk
+
+        # 1. Windows bo'lmagan muhitda DPI funksiyasi xatosiz qaytishi
+        orig_name = theme.os.name
+        try:
+            theme.os.name = "posix"
+            self.assertIsNone(theme.enable_windows_dpi_awareness())
+        finally:
+            theme.os.name = orig_name
+
+        # 2. install_scroll_router takroran bog'lanish yaratmasligi
+        class FakeRoot:
+            def __init__(self) -> None:
+                self.bindings = []
+            def winfo_toplevel(self):
+                return self
+            def bind_all(self, seq, func, add=None):
+                self.bindings.append((seq, func, add))
+
+        fake_root = FakeRoot()
+        for _ in range(10):
+            theme.install_scroll_router(fake_root)
+        self.assertEqual(len(fake_root.bindings), 3)
+        self.assertEqual([b[0] for b in fake_root.bindings], ["<MouseWheel>", "<Button-4>", "<Button-5>"])
+
+        # 3. Ichki vidjetdan Canvas topilishi, Treeview/Text/Combobox esa saqlanishi
+        class FakeCanvas:
+            def __init__(self, mapped: bool, c_h: int, req_h: int) -> None:
+                self._mapped = mapped
+                self._c_h = c_h
+                self.scrolls = []
+                self._integrex_scroll_canvas = self
+                self._integrex_scroll_inner = types.SimpleNamespace(winfo_reqheight=lambda: req_h)
+            def winfo_exists(self):
+                return True
+            def winfo_ismapped(self):
+                return self._mapped
+            def winfo_height(self):
+                return self._c_h
+            def yview_scroll(self, n, what):
+                self.scrolls.append((n, what))
+
+        canvas = FakeCanvas(mapped=True, c_h=600, req_h=900)
+        inner = types.SimpleNamespace(master=canvas, _integrex_scroll_canvas=canvas)
+        panel = types.SimpleNamespace(master=inner)
+        child_btn = types.SimpleNamespace(master=panel)
+        self.assertIs(theme._find_scroll_target(child_btn), canvas)
+
+        tree_cls = ttk.Treeview
+        text_cls = tk.Text
+        combo_cls = ttk.Combobox
+        tree_widget = tree_cls.__new__(tree_cls)
+        tree_widget.master = panel
+        text_widget = text_cls.__new__(text_cls)
+        text_widget.master = panel
+        combo_widget = combo_cls.__new__(combo_cls)
+        combo_widget.master = panel
+        self.assertIsNone(theme._find_scroll_target(tree_widget))
+        self.assertIsNone(theme._find_scroll_target(text_widget))
+        self.assertIsNone(theme._find_scroll_target(combo_widget))
+
+        # 4. Windows (MouseWheel) va Linux (Button-4 / Button-5) hodisalari
+        self.assertTrue(theme._scroll_canvas_for_event(canvas, types.SimpleNamespace(delta=-120, num=None)))
+        self.assertTrue(theme._scroll_canvas_for_event(canvas, types.SimpleNamespace(delta=120, num=None)))
+        self.assertTrue(theme._scroll_canvas_for_event(canvas, types.SimpleNamespace(delta=0, num=4)))
+        self.assertTrue(theme._scroll_canvas_for_event(canvas, types.SimpleNamespace(delta=0, num=5)))
+        self.assertEqual(canvas.scrolls, [(2, "units"), (-2, "units"), (-2, "units"), (2, "units")])
+
+        # Ko'rinmayotgan (yashirin) sahifa skroll qilinmaydi
+        hidden_canvas = FakeCanvas(mapped=False, c_h=600, req_h=900)
+        self.assertFalse(theme._scroll_canvas_for_event(hidden_canvas, types.SimpleNamespace(delta=-120, num=None)))
 
     def test_dashboard_smoke_navigation_across_all_nine_screens(self) -> None:
         try:
@@ -215,14 +368,20 @@ class UIStructureTests(unittest.TestCase):
 
             try:
                 self.assertEqual(len(app.screens), 9)
-                for key, _title in EXPECTED_SCREENS:
-                    app.show_screen(key)
-                    app.root.update_idletasks()
-                    self.assertEqual(app._current_screen, key)
+                for _cycle in range(2):
+                    for key, _title in EXPECTED_SCREENS:
+                        app.show_screen(key)
+                        app.root.update_idletasks()
+                        self.assertEqual(app._current_screen, key)
+                app.show_screen("dashboard")
+                app.root.update_idletasks()
             finally:
-                app._stop_monitor()
-                app.root.destroy()
+                app._on_close()
+                self.assertTrue(app._closing)
+                self.assertEqual(app._pending_after_ids, set())
+                self.assertIsNone(app._safe_after(10, lambda: None))
 
 
 if __name__ == "__main__":
     unittest.main()
+

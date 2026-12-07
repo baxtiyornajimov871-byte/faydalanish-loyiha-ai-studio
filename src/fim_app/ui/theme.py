@@ -168,6 +168,75 @@ def configure_styles(root: tk.Tk) -> None:
     )
 
 
+def _find_scroll_target(widget: tk.Misc | None) -> tk.Canvas | None:
+    """Kursor ostidagi vidjetdan yuqoriga yurib, mos skroll Canvas'ini topadi."""
+    curr = widget
+    while curr is not None:
+        if isinstance(curr, (ttk.Treeview, tk.Text, tk.Listbox, ttk.Combobox)):
+            return None
+        candidate = getattr(curr, "_integrex_scroll_canvas", None)
+        if candidate is not None:
+            return candidate
+        curr = getattr(curr, "master", None)
+    return None
+
+
+def _scroll_canvas_for_event(canvas: tk.Canvas, event) -> bool:
+    """Windows (<MouseWheel>) va Linux (<Button-4>/<Button-5>) g‘ildirak hodisasini xavfsiz aylantiradi."""
+    try:
+        if not canvas.winfo_exists() or not canvas.winfo_ismapped():
+            return False
+        inner = getattr(canvas, "_integrex_scroll_inner", None)
+        if inner is not None and inner.winfo_reqheight() <= canvas.winfo_height() + 2:
+            return False
+    except tk.TclError:
+        return False
+
+    num = getattr(event, "num", None)
+    delta = getattr(event, "delta", 0)
+    if num == 4:
+        canvas.yview_scroll(-2, "units")
+        return True
+    if num == 5:
+        canvas.yview_scroll(2, "units")
+        return True
+    if delta:
+        steps = -int(delta / 120) * 2 if abs(delta) >= 120 else (-1 if delta > 0 else 1)
+        if steps != 0:
+            canvas.yview_scroll(steps, "units")
+            return True
+    return False
+
+
+def _dispatch_mousewheel(event) -> None:
+    widget = getattr(event, "widget", None)
+    if widget is None:
+        return
+    canvas = _find_scroll_target(widget)
+    if canvas is None:
+        return
+    _scroll_canvas_for_event(canvas, event)
+
+
+def install_scroll_router(root: tk.Misc) -> None:
+    """Bitta global sichqoncha g‘ildiragi yo‘naltiruvchisini takrorlanmasdan o‘rnatadi."""
+    toplevel = root.winfo_toplevel()
+    if getattr(toplevel, "_integrex_scroll_router_installed", False):
+        return
+    toplevel._integrex_scroll_router_installed = True
+    toplevel.bind_all("<MouseWheel>", _dispatch_mousewheel, add="+")
+    toplevel.bind_all("<Button-4>", _dispatch_mousewheel, add="+")
+    toplevel.bind_all("<Button-5>", _dispatch_mousewheel, add="+")
+
+
+def register_scrollable_canvas(canvas: tk.Canvas, inner: tk.Frame) -> None:
+    """Canvas va uning ichki konteynerini global skroll yo‘naltiruvchisiga bog‘laydi."""
+    canvas._integrex_scroll_canvas = canvas
+    canvas._integrex_scroll_inner = inner
+    inner._integrex_scroll_canvas = canvas
+    install_scroll_router(canvas)
+
+
 def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
     """Sahifani katta oynada to‘liq cho‘ziladigan, kichik ekran/DPI da esa scroll qilinadigan qiladi."""
     parent.grid_rowconfigure(0, weight=1)
@@ -184,8 +253,10 @@ def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
     window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
 
     def _sync_scroll(_event=None) -> None:
-        c_w = max(canvas.winfo_width(), 1)
-        c_h = max(canvas.winfo_height(), 1)
+        c_w = canvas.winfo_width()
+        c_h = canvas.winfo_height()
+        if c_w <= 1 or c_h <= 1:
+            return
         req_h = max(inner.winfo_reqheight(), 1)
         target_h = max(c_h, req_h)
         canvas.itemconfigure(window_id, width=c_w, height=target_h)
@@ -198,36 +269,9 @@ def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
 
     canvas.bind("<Configure>", _sync_scroll)
     inner.bind("<Configure>", _sync_scroll)
-
-    def _on_mousewheel(event) -> None:
-        if inner.winfo_reqheight() <= canvas.winfo_height() + 2:
-            return
-        widget = event.widget
-        while widget is not None and widget is not canvas:
-            if isinstance(widget, (ttk.Treeview, tk.Text)):
-                return
-            widget = getattr(widget, "master", None)
-        if getattr(event, "num", None) == 4:
-            canvas.yview_scroll(-2, "units")
-        elif getattr(event, "num", None) == 5:
-            canvas.yview_scroll(2, "units")
-        elif getattr(event, "delta", 0):
-            steps = -1 if event.delta > 0 else 1
-            canvas.yview_scroll(steps * 2, "units")
-
-    def _bind_wheel(_event) -> None:
-        canvas.bind_all("<MouseWheel>", _on_mousewheel)
-        canvas.bind_all("<Button-4>", _on_mousewheel)
-        canvas.bind_all("<Button-5>", _on_mousewheel)
-
-    def _unbind_wheel(_event) -> None:
-        canvas.unbind_all("<MouseWheel>")
-        canvas.unbind_all("<Button-4>")
-        canvas.unbind_all("<Button-5>")
-
-    canvas.bind("<Enter>", _bind_wheel)
-    canvas.bind("<Leave>", _unbind_wheel)
+    register_scrollable_canvas(canvas, inner)
     return inner
+
 
 
 def create_page_header(
@@ -297,9 +341,13 @@ def create_metric_card(
     ).pack(anchor="w", padx=12, pady=(8, 3))
     label = tk.Label(
         card, text=value, bg=Palette.PANEL, fg=Palette.TEXT,
-        font=("Segoe UI Semibold", font_size),
+        font=("Segoe UI Semibold", font_size), anchor="w", justify="left", wraplength=240,
     )
-    label.pack(anchor="w", padx=12)
+    label.pack(anchor="w", fill="x", padx=12)
+    card.bind(
+        "<Configure>",
+        lambda e, target_lbl=label: target_lbl.configure(wraplength=max(120, e.width - 24)),
+    )
     tk.Label(
         card, text=subtitle, bg=Palette.PANEL, fg=Palette.DIM,
         font=("Segoe UI", 8),

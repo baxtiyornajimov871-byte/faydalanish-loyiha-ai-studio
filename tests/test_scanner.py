@@ -77,3 +77,21 @@ def test_scanner_reports_reparse_inspection_errors(tmp_path: Path, monkeypatch) 
     hashes, errors = scanner.scan_directory_detailed(root)
     assert not hashes
     assert any(item.path == str(blocked) for item in errors)
+
+
+def test_scanner_supports_custom_chunk_size_and_unicode_paths(tmp_path: Path) -> None:
+    root = tmp_path / "O‘zbekcha jild"
+    root.mkdir()
+    sample = root / "katta_fayl_№1.bin"
+    payload = b"integrex-chunk-test-" * 20000
+    sample.write_bytes(payload)
+
+    hashes_default, errors_default = scanner.scan_directory_detailed(root)
+    hashes_custom, errors_custom = scanner.scan_directory_detailed(root, chunk_size=64 * 1024)
+    assert not errors_default
+    assert not errors_custom
+    assert hashes_default == hashes_custom
+    assert hashes_custom[str(sample.resolve())] == scanner.calculate_sha256(sample, chunk_size=64 * 1024)
+
+    with pytest.raises(ValueError):
+        scanner.scan_directory_detailed(root, chunk_size=0)

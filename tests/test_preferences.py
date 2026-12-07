@@ -88,6 +88,22 @@ class PreferencesTests(unittest.TestCase):
         with mock.patch("fim_app.config.preferences._data_home", return_value=fake_home):
             self.assertEqual(default_preferences_path(), fake_home / "ui_settings.json")
 
+    def test_nonfinite_values_are_rejected_and_corrupt_nan_json_falls_back(self) -> None:
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                AppPreferences(debounce_seconds=bad_val).normalized()
+            with self.assertRaises(ValueError):
+                AppPreferences(alert_cooldown_seconds=bad_val).normalized()
+
+        with tempfile_dir() as tmp:
+            target = tmp / "ui_settings.json"
+            with self.assertRaises(ValueError):
+                save_preferences(AppPreferences(debounce_seconds=float("nan")), target)
+            self.assertFalse(target.exists())
+
+            target.write_text('{"debounce_seconds": NaN, "alert_cooldown_seconds": 30.0}', encoding="utf-8")
+            self.assertEqual(load_preferences(target), AppPreferences())
+
 
 class _TempDir:
     def __init__(self) -> None:
