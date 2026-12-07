@@ -602,7 +602,16 @@ class FIMDashboard:
             return
 
         if scope_type == "folder" and isinstance(scope_value, str) and scope_value:
+            # HMAC tekshiruvi yuqorida bajarildi. Metadata'ni o‘zgartirmasdan,
+            # mavjud papkaning diskdagi haqiqiy registrini UI uchun tiklaymiz.
             folder_path = os.path.abspath(os.path.expanduser(scope_value))
+            target_dir = Path(folder_path)
+            if target_dir.is_dir() and not has_reparse_component(target_dir):
+                try:
+                    folder_path = str(target_dir.resolve(strict=True))
+                except OSError:
+                    # Yo‘lni yo‘qotmaslik uchun saqlangan metadata qiymatini qoldiramiz.
+                    pass
             self._selection_mode = "folder"
             self._selected_files = []
             self._selection_display = folder_path
