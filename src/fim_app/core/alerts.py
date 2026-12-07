@@ -40,13 +40,14 @@ class AlertManager:
             return None
 
         raw_path = str(event.get("path") or "").strip()
-        path = os.path.normcase(os.path.abspath(raw_path)) if raw_path else ""
+        display_path = os.path.abspath(raw_path) if raw_path else ""
+        dedup_path = os.path.normcase(display_path) if display_path else ""
         old_digest = str(event.get("old_sha256") or "").strip().lower()
         new_digest = str(event.get("new_sha256") or "").strip().lower()
         fingerprint = f"{old_digest}:{new_digest}" if old_digest or new_digest else str(
             event.get("details") or ""
         )[:256]
-        key = (event_type, path, fingerprint)
+        key = (event_type, dedup_path, fingerprint)
         now = time.monotonic()
 
         with self._lock:
@@ -79,7 +80,7 @@ class AlertManager:
         }
         title = titles.get(event_type, "Muhim xavfsizlik hodisasi")
         details = str(event.get("details") or "").strip()
-        message = f"Fayl yoki jild: {path or 'Manzil körsatilmagan'}"
+        message = f"Fayl yoki jild: {display_path or 'Manzil körsatilmagan'}"
         if details:
             message += f"\n\nIzoh: {details[:700]}"
         return SecurityAlert(
@@ -87,5 +88,5 @@ class AlertManager:
             message=message,
             severity=severity,
             event_type=event_type,
-            path=path,
+            path=display_path,
         )

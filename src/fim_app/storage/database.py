@@ -177,7 +177,7 @@ class Database:
         root = raw_root.resolve(strict=False)
         if not root.is_dir():
             raise ValueError("Etalonning asosiy jildi mavjud jild bölişi kerak")
-        return os.path.normcase(str(root))
+        return str(root)
 
     @staticmethod
     def _normalize_targets(targets: Iterable[str | Path]) -> list[str]:
@@ -254,7 +254,7 @@ class Database:
                 if self._baseline_targets(connection) is not None:
                     return False
                 stored = self._baseline_root(connection)
-                return bool(stored) and stored == self._normalize_root(directory)
+                return bool(stored) and os.path.normcase(stored) == os.path.normcase(self._normalize_root(directory))
         except (OSError, sqlite3.Error, ValueError):
             return False
 

@@ -904,3 +904,412 @@ def test_ui_controller_file_selection_overwrite_guard_restore_consent_and_event_
     assert any("yaxlitligi tasdiqlanmadi" in t.lower() for t, _m in tampered_warnings)
 
 
+def test_windows_case_preservation_and_case_insensitive_dedup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import ntpath
+    from fim_app.core.alerts import AlertManager
+
+    def win_like_normcase(value) -> str:
+        raw = os.fspath(value)
+        return ntpath.normcase(raw) if os.name == "nt" else str(raw).lower()
+
+    monkeypatch.setattr(os.path, "normcase", win_like_normcase)
+
+    mixed_dir = tmp_path / "MixedCaseRoot" / "SubFolder"
+    other_dir = tmp_path / "OtherMixedDir"
+    mixed_dir.mkdir(parents=True)
+    other_dir.mkdir(parents=True)
+    file_one = mixed_dir / "ReportFile.TXT"
+    file_two = other_dir / "AuditItem.Log"
+    file_one.write_text("alpha-case", encoding="utf-8")
+    file_two.write_text("beta-case", encoding="utf-8")
+
+    # 1. Folder scope original yozilishni saqlashi va kichik/katta harf farqiga qaramay verify_baseline_root mos kelishi
+    db_folder = _make_db(tmp_path / "case_folder_db")
+    db_folder.replace_baseline([_file_record(file_one)], root=mixed_dir)
+    expected_root = str(mixed_dir.resolve())
+    assert expected_root != expected_root.lower()
+    assert db_folder.get_baseline_scope() == ("folder", expected_root)
+    assert db_folder.verify_baseline_root(expected_root)
+    if os.name == "nt":
+        assert db_folder.verify_baseline_root(expected_root.lower())
+
+    # Avvalgi normcase qilingan legacy baseline_root yozuvi ham verify_baseline_root bilan mos kelishi
+    db_legacy = _make_db(tmp_path / "legacy_lower_root_db")
+    legacy_lower = expected_root.lower()
+    with sqlite3.connect(db_legacy.database_path) as conn:
+        conn.execute(
+            "INSERT INTO security_metadata(key,value) VALUES('baseline_root',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (legacy_lower,),
+        )
+        sig = db_legacy.integrity.sign_value([], context={"root": legacy_lower})
+        conn.execute(
+            "INSERT INTO security_metadata(key,value) VALUES('baseline_hmac',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (sig,),
+        )
+    assert db_legacy.verify_baseline_integrity()
+    assert db_legacy.verify_baseline_root(mixed_dir)
+
+    # 2. Bir xil fayl turlicha registrda berilsa dublikat olib tashlanib, asl registr saqlanishi
+    db_files = _make_db(tmp_path / "case_files_db")
+    p1 = str(file_one.resolve())
+    p2 = str(file_two.resolve())
+    db_files.replace_baseline(
+        [_file_record(file_one), _file_record(file_two)],
+        targets=[p1, p1.lower(), p2],
+    )
+    scope_type, scope_val = db_files.get_baseline_scope()
+    assert scope_type == "files"
+    assert sorted(scope_val) == sorted([p1, p2])
+    assert p1 in scope_val and p2 in scope_val
+    assert p1.lower() not in scope_val
+
+    # 3. AlertManager asl registrni saqlab, registrdan qat'i nazar dublikatlarni ushlab qolishi
+    alerts = AlertManager(cooldown_seconds=60.0)
+    first_alert = alerts.evaluate({"event_type": "MODIFIED", "path": p1, "new_sha256": "a" * 64})
+    assert first_alert is not None
+    assert first_alert.path == p1
+    assert p1 in first_alert.message
+    dup_alert = alerts.evaluate({"event_type": "MODIFIED", "path": p1.lower(), "new_sha256": "a" * 64})
+    assert dup_alert is None
+
+    # 4. UI controller qayta tiklash va ko'p fayl tanlashda registrni buzmasligi
+    pytest.importorskip("tkinter")
+    from types import SimpleNamespace
+    from fim_app.config.preferences import AppPreferences
+    from fim_app.ui import app as ui_app_mod
+    from fim_app.ui.app import FIMDashboard
+
+    class FakeVar:
+        def __init__(self, value: str = "") -> None:
+            self.value = value
+        def get(self) -> str:
+            return self.value
+        def set(self, value: str) -> None:
+            self.value = value
+
+    class FakeWidget:
+        def config(self, **_kw) -> None:
+            pass
+        def configure(self, **_kw) -> None:
+            pass
+
+    def _mini_controller(target_db: Database) -> FIMDashboard:
+        ctrl = FIMDashboard.__new__(FIMDashboard)
+        ctrl.database = target_db
+        ctrl.backup_store = BackupStore(tmp_path / "backups_case")
+        ctrl.preferences = AppPreferences()
+        ctrl.preferences_path = tmp_path / "ui_settings_case.json"
+        ctrl.folder = FakeVar("")
+        ctrl.status = FakeVar("")
+        ctrl._selection_mode = "folder"
+        ctrl._selected_files = []
+        ctrl._selection_display = ""
+        ctrl.monitor = None
+        ctrl._closing = False
+        ctrl._pending_after_ids = set()
+        ctrl._poll_after_id = None
+        ctrl._last_files_comparison = None
+        ctrl._last_files_findings = None
+        ctrl._last_files_diff_count = None
+        ctrl.root = SimpleNamespace(
+            winfo_exists=lambda: True,
+            tk=SimpleNamespace(splitlist=lambda val: tuple(val.split())),
+        )
+        ctrl._safe_after = lambda _ms, cb: cb()
+        return ctrl
+
+    monkeypatch.setattr(ui_app_mod.messagebox, "showwarning", lambda *_a, **_kw: None)
+
+    reopened_folder = _mini_controller(db_folder)
+    reopened_folder._restore_baseline_selection_state()
+    assert reopened_folder._resolve_ui_target_selection() == ("folder", expected_root)
+    assert reopened_folder.folder.get() == expected_root
+
+    reopened_files = _mini_controller(db_files)
+    reopened_files._restore_baseline_selection_state()
+    restored_mode, restored_paths = reopened_files._resolve_ui_target_selection()
+    assert restored_mode == "files"
+    assert sorted(restored_paths) == sorted([p1, p2])
+    assert all(item != item.lower() for item in restored_paths)
+
+    picker = _mini_controller(db_files)
+    monkeypatch.setattr(ui_app_mod.filedialog, "askopenfilenames", lambda **_kw: (p1, p1.lower(), p2))
+    picker._choose_multiple_files()
+    picked_mode, picked_paths = picker._resolve_ui_target_selection()
+    assert picked_mode == "files"
+    assert sorted(picked_paths) == sorted([p1, p2])
+
+    assert not db_folder.verify_baseline_root(other_dir)
+    assert not db_folder.verify_baseline_root(tmp_path / "DoesNotExistFolder")
+    reopened_db = Database(db_folder.database_path, BaselineIntegrity(db_folder.integrity.key_path))
+    assert reopened_db.get_baseline_scope() == ("folder", expected_root)
+    assert len(reopened_db.get_all_baseline()) == 1
+
+
+def test_forensic_diagnostics_files_compare_navigation_and_settings_reload(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # 1. Linux/POSIX kataloglarida registr farqlanishi va UNC/mavjud bo'lmagan yo'l tekshiruvi
+    if os.name != "nt":
+        upper_dir = tmp_path / "LinuxCaseDir"
+        lower_dir = tmp_path / "linuxcasedir"
+        upper_dir.mkdir()
+        lower_dir.mkdir()
+        posix_db = _make_db(tmp_path / "posix_case_db")
+        f_upper = upper_dir / "item.txt"
+        f_upper.write_text("linux-upper", encoding="utf-8")
+        posix_db.replace_baseline([_file_record(f_upper)], root=upper_dir)
+        assert posix_db.verify_baseline_root(upper_dir)
+        assert not posix_db.verify_baseline_root(lower_dir)
+
+    db = _make_db(tmp_path / "forensic_db")
+    watched = tmp_path / "WatchedFolder"
+    watched.mkdir()
+    sample = watched / "Config.ini"
+    sample.write_text("v1", encoding="utf-8")
+    db.replace_baseline([_file_record(sample)], root=watched)
+
+    # 2. _event_guard_path property haqiqiy Path qaytarishi va xavfsizlik diagnostikasi matni
+    assert isinstance(db._event_guard_path, Path)
+    assert str(db._event_guard_path).endswith(".db.event.guard")
+
+    pytest.importorskip("tkinter")
+    import threading
+    from types import SimpleNamespace
+    from fim_app.config.preferences import AppPreferences, load_preferences
+    from fim_app.ui import app as ui_app_mod
+    from fim_app.ui.app import FIMDashboard
+
+    class FakeVar:
+        def __init__(self, value: object = "") -> None:
+            self.value = value
+        def get(self):
+            return self.value
+        def set(self, value) -> None:
+            self.value = value
+
+    class FakeWidget:
+        def __init__(self) -> None:
+            self.text = ""
+            self.fg = None
+            self.bg = None
+            self.rows: list[tuple] = []
+            self._counter = 0
+            self.content = ""
+        def config(self, **kw) -> None:
+            if "text" in kw:
+                self.text = str(kw["text"])
+            if "fg" in kw:
+                self.fg = kw["fg"]
+            if "bg" in kw:
+                self.bg = kw["bg"]
+        def configure(self, **kw) -> None:
+            self.config(**kw)
+        def get_children(self) -> list[str]:
+            return [f"r{i}" for i in range(len(self.rows))]
+        def delete(self, *args) -> None:
+            if len(args) == 2:
+                self.content = ""
+            else:
+                self.rows.clear()
+        def insert(self, *args, **kw) -> str:
+            if len(args) >= 2 and isinstance(args[0], str) and args[0] in {"1.0", "end"}:
+                self.content += str(args[1])
+                return ""
+            values = kw.get("values", ())
+            tags = kw.get("tags", ())
+            self._counter += 1
+            self.rows.append((values, tags))
+            return f"r{self._counter}"
+        def see(self, *_a) -> None:
+            pass
+        def selection(self):
+            return ()
+        def tkraise(self) -> None:
+            pass
+        def winfo_children(self):
+            return []
+
+    ctrl = FIMDashboard.__new__(FIMDashboard)
+    ctrl.database = db
+    ctrl.backup_store = BackupStore(tmp_path / "forensic_backups")
+    ctrl.preferences_path = tmp_path / "ui_settings.json"
+    ctrl.preferences = load_preferences(ctrl.preferences_path)
+    ctrl.folder = FakeVar(str(watched.resolve()))
+    ctrl.status = FakeVar("")
+    ctrl._selection_mode = "folder"
+    ctrl._selected_files = []
+    ctrl._selection_display = str(watched.resolve())
+    ctrl.monitor = None
+    ctrl._closing = False
+    ctrl._current_screen = "dashboard"
+    ctrl._event_rows = {}
+    ctrl._baseline_rows_cache = []
+    ctrl._last_files_comparison = None
+    ctrl._last_files_findings = None
+    ctrl._last_files_diff_count = None
+    ctrl._local_monitor_failure_reported = False
+    ctrl.background_status = FakeVar("Fon kuzatuvi: O‘CHIQ")
+    ctrl._background_was_active = False
+    ctrl._background_stop_requested = False
+    ctrl._background_failure_reported = False
+    ctrl._background_start_requested_at = None
+    ctrl._poll_after_id = None
+    ctrl._pending_after_ids = set()
+    ctrl.screens = {
+        k: FakeWidget()
+        for k in ("dashboard", "monitor", "files", "events", "security", "backup", "reports", "settings", "about")
+    }
+    ctrl._nav_buttons = {
+        k: (FakeWidget(), FakeWidget(), FakeWidget(), FakeWidget())
+        for k in ctrl.screens
+    }
+
+    # Settings UI vars
+    ctrl.pref_debounce = FakeVar(str(ctrl.preferences.debounce_seconds))
+    ctrl.pref_cooldown = FakeVar(str(ctrl.preferences.alert_cooldown_seconds))
+    ctrl.pref_event_limit = FakeVar(str(ctrl.preferences.event_display_limit))
+    ctrl.pref_chunk_kb = FakeVar(str(ctrl.preferences.scan_chunk_size_kb))
+    ctrl.pref_popup_enabled = FakeVar(bool(ctrl.preferences.popup_alerts_enabled))
+    ctrl.settings_path_labels = {
+        k: FakeWidget()
+        for k in ("app_data", "database", "key_path", "backups", "prefs", "worker_log")
+    }
+
+    # Security / Dashboard / Files / Other widgets
+    ctrl.sec_card_baseline = FakeWidget()
+    ctrl.sec_card_journal = FakeWidget()
+    ctrl.sec_card_key = FakeWidget()
+    ctrl.sec_card_path = FakeWidget()
+    ctrl.security_diag_text = FakeWidget()
+    ctrl.files_search = FakeVar("")
+    ctrl.files_table = FakeWidget()
+    ctrl.files_card_total = FakeWidget()
+    ctrl.files_card_size = FakeWidget()
+    ctrl.files_card_changed = FakeWidget()
+    ctrl.files_card_root = FakeWidget()
+    ctrl.table = FakeWidget()
+    ctrl.event_search = FakeVar("")
+    ctrl.risk_filter = FakeVar("Barcha darajalar")
+    ctrl.metric_files = FakeWidget()
+    ctrl.metric_events = FakeWidget()
+    ctrl.metric_integrity = FakeWidget()
+    ctrl.metric_state = FakeWidget()
+    ctrl.mon_card_local = FakeWidget()
+    ctrl.mon_card_bg = FakeWidget()
+    ctrl.mon_card_debounce = FakeWidget()
+    ctrl.monitor_table = FakeWidget()
+    ctrl.reports_table = FakeWidget()
+    ctrl.report_bars_container = FakeWidget()
+    ctrl.rep_card_baseline = FakeWidget()
+    ctrl.rep_card_total = FakeWidget()
+    ctrl.rep_card_critical = FakeWidget()
+    ctrl.rep_card_other = FakeWidget()
+    ctrl.backup_table = FakeWidget()
+    ctrl.backup_path_label = FakeWidget()
+    ctrl.bak_card_count = FakeWidget()
+    ctrl.bak_card_size = FakeWidget()
+    ctrl.bak_card_verified = FakeWidget()
+    ctrl.root = SimpleNamespace(winfo_exists=lambda: True)
+
+    done_event = threading.Event()
+    ctrl._safe_after = lambda _ms, cb: (cb(), done_event.set())[-1]
+    monkeypatch.setattr(ui_app_mod.messagebox, "showinfo", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ui_app_mod.messagebox, "showwarning", lambda *_a, **_kw: None)
+
+    # 2b. Security Diagnostics ekranida bound method matni chiqmasligi
+    ctrl.show_screen("security")
+    diag_out = ctrl.security_diag_text.content
+    assert str(db._event_guard_path) in diag_out
+    assert "bound method" not in diag_out.lower()
+    assert "TASDIQLANDI" in diag_out
+
+    # Guard fayl o'chirilganda ham xato bilan ishlashi va real yo'lni ko'rsatishi
+    db._event_guard_path.unlink()
+    ctrl._run_security_diagnostics()
+    assert "XATO / TOPILMADI" in ctrl.security_diag_text.content
+    assert str(db._event_guard_path) in ctrl.security_diag_text.content
+    # Guard faylni tiklab qo'yamiz (keyingi bosqichlar uchun toza jurnal)
+    db._write_event_guard()
+
+    # 3. Files sahifasida solishtirish natijasi sahifalar orasida almashganda saqlanishi
+    ctrl.show_screen("files")
+    assert ctrl.files_card_changed.text == "Tekshirilmagan"
+
+    sample.write_text("v2-modified", encoding="utf-8")
+    done_event.clear()
+    ctrl._compare_files_with_disk()
+    assert done_event.wait(timeout=5.0)
+    assert ctrl.files_card_changed.text == "1 ta farq"
+    assert any(vals[5] == "O‘zgargan" for vals, _tags in ctrl.files_table.rows)
+
+    ctrl.show_screen("dashboard")
+    ctrl.show_screen("files")
+    assert ctrl.files_card_changed.text == "1 ta farq"
+    assert any(vals[5] == "O‘zgargan" for vals, _tags in ctrl.files_table.rows)
+
+    # Faylni avvalgi holatiga qaytarib yangi solishtirish qilinganda natija yangilanishi
+    sample.write_text("v1", encoding="utf-8")
+    done_event.clear()
+    ctrl._compare_files_with_disk()
+    assert done_event.wait(timeout=5.0)
+    assert ctrl.files_card_changed.text == "0 ta farq"
+    assert any(vals[5] == "Yaxlit" for vals, _tags in ctrl.files_table.rows)
+
+    # 4. Sozlamalar sahifasida saqlanmagan qiymatlar chiqib qaytganda asl holatiga qaytishi
+    ctrl.show_screen("settings")
+    assert ctrl.pref_debounce.get() == "0.5"
+    assert ctrl.pref_popup_enabled.get() is True
+
+    # Foydalanuvchi qiymatlarni o'zgartiradi, lekin Saqlashni bosmaydi
+    ctrl.pref_debounce.set("4.5")
+    ctrl.pref_cooldown.set("120")
+    ctrl.pref_event_limit.set("500")
+    ctrl.pref_chunk_kb.set("2048")
+    ctrl.pref_popup_enabled.set(False)
+    ctrl.show_screen("dashboard")
+    ctrl.show_screen("settings")
+    assert ctrl.pref_debounce.get() == "0.5"
+    assert ctrl.pref_cooldown.get() == "30.0"
+    assert ctrl.pref_event_limit.get() == "150"
+    assert ctrl.pref_chunk_kb.get() == "1024"
+    assert ctrl.pref_popup_enabled.get() is True
+
+    # Endi o'zgartirib Saqlashni bosadi -> qayta ochish va restartda ham saqlanishi
+    ctrl.pref_debounce.set("2.0")
+    ctrl.pref_cooldown.set("90")
+    ctrl.pref_event_limit.set("300")
+    ctrl.pref_chunk_kb.set("2048")
+    ctrl.pref_popup_enabled.set(False)
+    ctrl._save_preferences_action()
+    ctrl.show_screen("dashboard")
+    ctrl.show_screen("settings")
+    assert ctrl.pref_debounce.get() == "2.0"
+    assert ctrl.pref_cooldown.get() == "90.0"
+    assert ctrl.pref_event_limit.get() == "300"
+    assert ctrl.pref_chunk_kb.get() == "2048"
+    assert ctrl.pref_popup_enabled.get() is False
+
+    restarted_prefs = load_preferences(ctrl.preferences_path)
+    assert restarted_prefs == AppPreferences(
+        debounce_seconds=2.0,
+        alert_cooldown_seconds=90.0,
+        event_display_limit=300,
+        scan_chunk_size_kb=2048,
+        popup_alerts_enabled=False,
+    )
+
+    # Standart holatga qaytarish
+    ctrl._reset_preferences_action()
+    assert ctrl.pref_debounce.get() == "0.5"
+    assert ctrl.pref_cooldown.get() == "30.0"
+    assert ctrl.pref_event_limit.get() == "150"
+    assert ctrl.pref_chunk_kb.get() == "1024"
+    assert ctrl.pref_popup_enabled.get() is True
+    assert load_preferences(ctrl.preferences_path) == AppPreferences()
+
+

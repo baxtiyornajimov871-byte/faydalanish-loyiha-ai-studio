@@ -403,7 +403,7 @@ class FIMDashboard:
         refresh_map = {
             "dashboard": self._update_metrics,
             "monitor": self._refresh_monitor_page,
-            "files": self._refresh_files_page,
+            "files": lambda: self._refresh_files_page(preserve_comparison=True),
             "events": self._refresh_events,
             "security": self._refresh_security_page,
             "backup": self._refresh_backup_page,
@@ -1962,6 +1962,16 @@ class FIMDashboard:
 
     # ---- Screen 8: Sozlamalar ----
     def _refresh_settings_page(self) -> None:
+        if hasattr(self, "pref_debounce"):
+            self.pref_debounce.set(str(self.preferences.debounce_seconds))
+        if hasattr(self, "pref_cooldown"):
+            self.pref_cooldown.set(str(self.preferences.alert_cooldown_seconds))
+        if hasattr(self, "pref_event_limit"):
+            self.pref_event_limit.set(str(self.preferences.event_display_limit))
+        if hasattr(self, "pref_chunk_kb"):
+            self.pref_chunk_kb.set(str(self.preferences.scan_chunk_size_kb))
+        if hasattr(self, "pref_popup_enabled"):
+            self.pref_popup_enabled.set(bool(self.preferences.popup_alerts_enabled))
         if not hasattr(self, "settings_path_labels"):
             return
         values = {
