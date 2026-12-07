@@ -727,7 +727,7 @@ class FIMDashboard:
         self._last_event_storage_stat = storage_stat
         self._event_sync_initialized = True
 
-    def _record_ui_action(self, event_type: str, path: str, details: str) -> None
+    def _record_ui_action(self, event_type: str, path: str, details: str) -> None:
         try:
             event_id = self.database.add_event(
                 event_type, path, details=f"{details}; {self._operator_context()}"
