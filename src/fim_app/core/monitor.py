@@ -595,13 +595,13 @@ class FileMonitor:
                 return
         target = Path(path)
         try:
-            if target.exists():
-                self._queue("MODIFIED", path)
-                return
+            target.stat()
+        except FileNotFoundError:
+            self._deleted(path)
         except OSError as exc:
             self._record("ERROR", path, None, details=f"Fayl mavjudligini qayta tekshirishda xato: {exc}")
-            return
-        self._deleted(path)
+        else:
+            self._queue("MODIFIED", path)
 
     def _deleted(self, path: str) -> None:
         resolved = os.path.abspath(os.fspath(path))
