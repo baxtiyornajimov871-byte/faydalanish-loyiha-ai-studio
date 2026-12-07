@@ -584,4 +584,7 @@ def create_card_panel(
     )
     inner = tk.Frame(outer, bg=Palette.PANEL)
     inner.pack(fill="both", expand=True, padx=padding_x, pady=padding_y)
+
+    # Tashqi panel uchun standart vertikal oraliq; chaqiruvdagi pady berilsa, u ustun qoladi.
+    outer.pack_configure(pady=(0, 14))
     return outer, inner
