@@ -1037,3 +1037,47 @@ def test_legacy_lowercase_folder_metadata_remains_hmac_valid_and_restores_disk_c
     # UI display recovery must not rewrite signed legacy metadata or HMAC.
     assert db.get_baseline_scope() == ("folder", legacy_root)
     assert db.verify_baseline_integrity()
+
+
+def test_alert_display_path_preserves_case_while_deduplicating_case_insensitively(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from fim_app.core.alerts import AlertManager
+
+    original_path = str((tmp_path / "MixedCaseFolder" / "ReportFile.TXT").resolve())
+    monkeypatch.setattr(os.path, "normcase", lambda value: os.fspath(value).lower())
+
+    alerts = AlertManager(cooldown_seconds=60.0)
+    first = alerts.evaluate(
+        {"event_type": "MODIFIED", "path": original_path, "new_sha256": "a" * 64}
+    )
+    duplicate = alerts.evaluate(
+        {"event_type": "MODIFIED", "path": original_path.lower(), "new_sha256": "a" * 64}
+    )
+
+    assert first is not None
+    assert first.path == original_path
+    assert original_path in first.message
+    assert duplicate is None
+
+
+def test_integrity_scan_marks_reparse_related_read_errors_as_security_errors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    watched = tmp_path / "WatchedRoot"
+    watched.mkdir()
+    sample = watched / "Payload.TXT"
+    sample.write_text("baseline", encoding="utf-8")
+    db = _make_db(tmp_path / "security_scan_db")
+    db.replace_baseline([_file_record(sample)], root=watched)
+
+    def fail_with_link_error(_path: Path, **_kwargs) -> str:
+        raise OSError("symlink or reparse-point detected during scan")
+
+    monkeypatch.setattr(scanner, "_stable_sha256", fail_with_link_error)
+    findings = scanner.verify_integrity_against_baseline(db)
+
+    assert len(findings) == 1
+    assert findings[0].status == scanner.STATUS_UNREADABLE
+    assert findings[0].is_security_error is True
+

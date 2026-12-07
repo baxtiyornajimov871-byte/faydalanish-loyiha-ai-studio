@@ -475,6 +475,7 @@ def verify_integrity_against_baseline(
             findings.append(IntegrityFinding(
                 path_str, name, STATUS_UNREADABLE, "changed",
                 expected, None, size, updated_at, str(exc),
+                is_security_error=_is_security_error_message(str(exc)),
             ))
     return findings
 
