@@ -2072,16 +2072,16 @@ class FIMDashboard:
         self.rep_card_critical.config(text=str(crit_high), fg=self.RED if crit_high else self.ACCENT)
         self.rep_card_other.config(text=str(other), fg=Palette.YELLOW)
 
-        for etype, count in type_counts.most_common():
+        for row_index, (etype, count) in enumerate(type_counts.most_common()):
             risk = classify_event_risk(etype)
             self.reports_table.insert(
                 "", "end",
                 values=(self._event_label(etype), self._risk_label(risk), count, type_latest.get(etype, "—")),
+                tags=("row_even" if row_index % 2 == 0 else "row_odd",),
             )
         if not type_counts:
             self.reports_table.insert("", "end", values=("Hozircha hodisalar mavjud emas", "—", 0, "—"))
 
-        max_risk = max(risk_counts.values(), default=1)
         for risk_key, title, bar_color in (
             ("KRITIK", "JIDDIY", Palette.RED),
             ("YUQORI", "YUQORI", "#ff9b72"),
@@ -2095,13 +2095,19 @@ class FIMDashboard:
             top_line = tk.Frame(row, bg=Palette.PANEL)
             top_line.pack(fill="x")
             tk.Label(top_line, text=title, bg=Palette.PANEL, fg=self.TEXT, font=("Segoe UI Semibold", 9)).pack(side="left")
-            tk.Label(top_line, text=f"{count} ta", bg=Palette.PANEL, fg=bar_color, font=("Segoe UI Semibold", 9)).pack(side="right")
+            percent = (count / total * 100.0) if total else 0.0
+            tk.Label(
+                top_line, text=f"{count} ta  ·  {percent:.1f}%",
+                bg=Palette.PANEL, fg=bar_color, font=("Segoe UI Semibold", 9),
+            ).pack(side="right")
             track = tk.Frame(row, bg=Palette.PANEL_ALT, height=10)
             track.pack(fill="x", pady=(4, 0))
             track.pack_propagate(False)
-            if count > 0:
-                fill_frac = max(0.03, count / max_risk)
-                tk.Frame(track, bg=bar_color, height=10).place(relx=0, rely=0, relwidth=fill_frac, relheight=1.0)
+            if count > 0 and total > 0:
+                fill_frac = min(1.0, max(0.0, count / total))
+                tk.Frame(track, bg=bar_color, height=10).place(
+                    relx=0, rely=0, relwidth=fill_frac, relheight=1.0,
+                )
 
     # ---- Screen 8: Sozlamalar ----
     def _refresh_settings_page(self) -> None:
