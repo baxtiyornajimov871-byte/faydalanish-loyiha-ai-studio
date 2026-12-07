@@ -868,3 +868,122 @@ def test_worker_thread_monitor_dispatches_through_safe_after_and_scan_done_dedup
 
 
 
+
+
+
+def test_worker_logger_rotates_once_and_keeps_acl_on_backups(tmp_path: Path, monkeypatch) -> None:
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    log_path = tmp_path / "worker.log"
+    acl_calls: list[Path] = []
+    monkeypatch.setattr(background, "APP_DATA_DIR", tmp_path)
+    monkeypatch.setattr(background, "WORKER_LOG", log_path)
+    monkeypatch.setattr(background, "_restrict_acl", lambda path: acl_calls.append(Path(path)))
+    logger = logging.getLogger("fim.worker")
+    old_handlers = list(logger.handlers)
+    for old in old_handlers:
+        logger.removeHandler(old)
+        old.close()
+    try:
+        first = background._worker_logger()
+        second = background._worker_logger()
+        assert first is second
+        assert len(first.handlers) == 1
+        handler = first.handlers[0]
+        assert isinstance(handler, RotatingFileHandler)
+        assert handler.maxBytes == 2 * 1024 * 1024
+        assert handler.backupCount == 3
+        first.info("x" * (2 * 1024 * 1024 + 128))
+        first.info("rotation trigger")
+        backup = tmp_path / "worker.log.1"
+        assert backup.is_file()
+        assert log_path.is_file()
+        assert backup in acl_calls
+        assert log_path in acl_calls
+    finally:
+        for current in list(logger.handlers):
+            logger.removeHandler(current)
+            current.close()
+        for old in old_handlers:
+            logger.addHandler(old)
+
+
+def test_read_tail_lines_is_bounded_and_preserves_utf8_line_boundaries(tmp_path: Path) -> None:
+    log_path = tmp_path / "large-worker.log"
+    filler = ("Oddiy qayd — " + "x" * 90 + "\n") * 9000
+    log_path.write_text(
+        filler + "Birinchi Unicode: o‘zbekcha — Журнал\nOxirgi xato: xavfsizlik tekshiruvi\n",
+        encoding="utf-8",
+    )
+    tail = background._read_tail_lines(log_path, max_bytes=2048)
+    assert tail[-2:] == [
+        "Birinchi Unicode: o‘zbekcha — Журнал",
+        "Oxirgi xato: xavfsizlik tekshiruvi",
+    ]
+    assert len(tail) < 30
+    assert not any("\ufffd" in line for line in tail)
+
+
+def test_refresh_events_preserves_selection_filters_scroll_and_empty_table(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ctrl, ui_db, _bg_db, tracked, _alerts, _scheduled, _mod = _make_background_ui_harness(
+        tmp_path, monkeypatch, popup_enabled=False
+    )
+    first_id = ui_db.add_event("MODIFIED", str(tracked), old_sha256="a" * 64, new_sha256="b" * 64)
+    ui_db.add_event("CREATED", str(tracked.parent / "other.txt"), new_sha256="c" * 64)
+    ctrl.event_search.set("important")
+    ctrl.risk_filter.set("Barcha darajalar")
+    ctrl._refresh_events()
+    selected_iid = next(iid for iid, values, _tags in ctrl.table.rows if int(values[0]) == first_id)
+    ctrl.table.selection_set(selected_iid)
+    table_scroll_calls: list[float] = []
+    monitor_scroll_calls: list[float] = []
+    ctrl.table.yview = lambda: (0.37, 0.87)
+    ctrl.table.yview_moveto = lambda fraction: table_scroll_calls.append(fraction)
+    ctrl.monitor_table.yview = lambda: (0.28, 0.78)
+    ctrl.monitor_table.yview_moveto = lambda fraction: monitor_scroll_calls.append(fraction)
+
+    ctrl._refresh_events()
+    assert ctrl.event_search.get() == "important"
+    assert ctrl.risk_filter.get() == "Barcha darajalar"
+    selected_after = ctrl.table.selection()
+    assert selected_after
+    assert int(ctrl.table.item(selected_after[0], "values")[0]) == first_id
+    assert table_scroll_calls == [0.37]
+    assert monitor_scroll_calls == [0.28]
+
+    monkeypatch.setattr(ui_db, "get_events", lambda _limit: [])
+    table_scroll_calls.clear()
+    monitor_scroll_calls.clear()
+    ctrl._refresh_events()
+    assert ctrl.table.rows[0][1][2] == "HODISA TOPILMADI"
+    assert table_scroll_calls == []
+    assert monitor_scroll_calls == []
+
+
+def test_refresh_monitor_feed_preserves_selected_row_and_scroll(tmp_path: Path, monkeypatch) -> None:
+    ctrl, ui_db, _bg_db, tracked, _alerts, _scheduled, _mod = _make_background_ui_harness(
+        tmp_path, monkeypatch, popup_enabled=False
+    )
+    ui_db.add_event("CREATED", str(tracked), new_sha256="a" * 64)
+    ui_db.add_event("MODIFIED", str(tracked), old_sha256="a" * 64, new_sha256="b" * 64)
+    ctrl._refresh_monitor_feed()
+    selected_iid = ctrl.monitor_table.rows[0][0]
+    selected_values = ctrl.monitor_table.rows[0][1]
+    ctrl.monitor_table.selection_set(selected_iid)
+    scroll_calls: list[float] = []
+    ctrl.monitor_table.yview = lambda: (0.46, 0.96)
+    ctrl.monitor_table.yview_moveto = lambda fraction: scroll_calls.append(fraction)
+    ctrl._refresh_monitor_feed()
+    selected_after = ctrl.monitor_table.selection()
+    assert selected_after
+    assert ctrl.monitor_table.item(selected_after[0], "values") == selected_values
+    assert scroll_calls == [0.46]
+
+    monkeypatch.setattr(ui_db, "get_events", lambda _limit: [])
+    scroll_calls.clear()
+    ctrl._refresh_monitor_feed()
+    assert ctrl.monitor_table.rows == []
+    assert scroll_calls == []
