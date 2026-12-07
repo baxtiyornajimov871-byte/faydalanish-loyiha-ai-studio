@@ -88,7 +88,7 @@ class FileMonitor:
             host = "noma'lum"
         user = str(user).replace("\n", " ").replace("\r", " ")[:128]
         host = str(host).replace("\n", " ").replace("\r", " ")[:128]
-        return f"Kuzatuv muhiti: foydalanuvçi={user}; kompyuter={host}; PID={os.getpid()}"
+        return f"Kuzatuv muhiti: foydalanuvchi={user}; kompyuter={host}; PID={os.getpid()}"
 
     def start(self) -> None:
         if not self.directory.is_dir():
@@ -155,7 +155,15 @@ class FileMonitor:
             else:
                 executor = None
         if executor is not None:
-            executor.shutdown(wait=False, cancel_futures=True)
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    @staticmethod
+    def _norm_key(path: str | Path) -> str:
+        return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+    @staticmethod
+    def _is_reparse_or_symlink(path: str | Path) -> bool:
+        return has_reparse_component(path)
 
     def _path_is_within_root(self, path: str | Path) -> bool:
         """Symlinklarni yeçmasdan, hodisa yöli kuzatiladigan root içida ekanini tekşiradi."""
@@ -172,11 +180,17 @@ class FileMonitor:
         candidate = Path(os.path.abspath(os.fspath(path)))
         if not self._path_is_within_root(candidate):
             return True
-        return has_reparse_component(candidate)
+        return self._is_reparse_or_symlink(candidate)
 
     def _queue(self, event_type: str, path: str, delay: float | None = None) -> None:
         key = os.path.abspath(os.fspath(path))
         if not self._path_is_within_root(key):
+            return
+        if self._path_has_reparse_component(key):
+            self._record(
+                "SECURITY_ERROR", key, None,
+                details="Ramziy havola yoki Windows maxsus yönaltirilgan manzili aniqlandi; hodisa navbatga qöşilmadi",
+            )
             return
         with self._lock:
             if self._closed:
@@ -251,18 +265,20 @@ class FileMonitor:
                 self._record("ERROR", str(self.directory), None,
                              details=f"Boşlanğiç taqqoslaş töliq bajarilmadi: {len(errors)} ta skan xatosi")
                 return
-            expected = {row["path"]: row["sha256"] for row in baseline_rows}
-            for old_path in sorted(expected.keys() - current.keys()):
+            expected = {self._norm_key(row["path"]): (row["path"], row["sha256"]) for row in baseline_rows}
+            current_norm = {self._norm_key(path): (path, digest) for path, digest in current.items()}
+            for norm_path in sorted(expected.keys() - current_norm.keys()):
                 if self._reconcile_cancel.is_set():
                     return
+                old_path, _old_digest = expected[norm_path]
                 self._deleted(old_path)
-            for path, digest in current.items():
+            for norm_path, (path, digest) in current_norm.items():
                 if self._reconcile_cancel.is_set():
                     return
-                old_digest = expected.get(path)
-                if old_digest is None:
+                expected_entry = expected.get(norm_path)
+                if expected_entry is None:
                     self._queue("CREATED", path)
-                elif old_digest != digest:
+                elif expected_entry[1] != digest:
                     self._queue("MODIFIED", path)
         except (OSError, PermissionError, ValueError) as exc:
             self._record("ERROR", str(self.directory), None,
@@ -382,15 +398,16 @@ class FileMonitor:
                 if cancel_event.wait(0.25):
                     return
             if not is_stable:
+                norm_path = self._norm_key(path)
                 with self._lock:
-                    attempt = self._retry_counts.get(path, 0) + 1
-                    self._retry_counts[path] = attempt
+                    attempt = self._retry_counts.get(norm_path, 0) + 1
+                    self._retry_counts[norm_path] = attempt
                 if attempt <= 3:
                     self._record("RETRY", path, None, details=f"Fayl özgarmas holatga kelmadi; {attempt}-marta qayta uriniş rejalaştirildi")
                     self._queue(event_type, path, delay=min(2 ** attempt, 8))
                 else:
                     with self._lock:
-                        self._retry_counts.pop(path, None)
+                        self._retry_counts.pop(norm_path, None)
                     self._record("ERROR", path, None, details="Fayl 4 marta urinişdan keyin ham 30 soniya içida özgarmas holatga kelmadi")
                 return
             # Hashlashdan oldin va keyin ota kataloglarni qayta tekshirish
@@ -407,24 +424,26 @@ class FileMonitor:
                              details="Xeşlaş davomida ramziy havola yoki maxsus yönaltirilgan manzil aniqlandi; natija qabul qilinmadi")
                 return
             if (before_hash.st_dev, before_hash.st_ino, before_hash.st_size, before_hash.st_mtime_ns) != (after_hash.st_dev, after_hash.st_ino, after_hash.st_size, after_hash.st_mtime_ns):
+                norm_path = self._norm_key(path)
                 with self._lock:
-                    attempt = self._retry_counts.get(path, 0) + 1
-                    self._retry_counts[path] = attempt
+                    attempt = self._retry_counts.get(norm_path, 0) + 1
+                    self._retry_counts[norm_path] = attempt
                 if attempt <= 3:
                     self._queue(event_type, path, delay=min(2 ** attempt, 8))
                 else:
                     with self._lock:
-                        self._retry_counts.pop(path, None)
+                        self._retry_counts.pop(norm_path, None)
                     self._record("ERROR", path, None, details="Fayl xeşlaş vaqtida özgardi; qayta urinişlar yakunlandi")
                 return
             with self._lock:
-                self._retry_counts.pop(path, None)
+                self._retry_counts.pop(self._norm_key(path), None)
             baseline = self.database.get_baseline(path) if self.database else None
+            norm_path = self._norm_key(path)
             with self._lock:
-                old_hash = self._last_seen_hashes.get(path, baseline["sha256"] if baseline else None)
+                old_hash = self._last_seen_hashes.get(norm_path, baseline["sha256"] if baseline else None)
                 if old_hash == digest:
                     return
-                self._last_seen_hashes[path] = digest
+                self._last_seen_hashes[norm_path] = digest
             self._record("MODIFIED" if old_hash else "CREATED", path, digest, old_hash)
         except PermissionError as exc:
             if self.database and not self.database.verify_baseline_integrity():
@@ -437,25 +456,27 @@ class FileMonitor:
             if isinstance(exc, FileNotFoundError):
                 self._deleted(path)
                 return
+            norm_path = self._norm_key(path)
             with self._lock:
-                attempt = self._retry_counts.get(path, 0) + 1
-                self._retry_counts[path] = attempt
+                attempt = self._retry_counts.get(norm_path, 0) + 1
+                self._retry_counts[norm_path] = attempt
             if attempt <= 3 and Path(path).exists():
                 self._record("RETRY", path, None,
                              details=f"Fayl xeşini hisoblaşdagi vaqtinçalik xato; {attempt}-qayta uriniş: {exc}")
                 self._queue(event_type, path, delay=min(2 ** attempt, 8))
             else:
                 with self._lock:
-                    self._retry_counts.pop(path, None)
+                    self._retry_counts.pop(norm_path, None)
                 self._record("ERROR", path, None, details=str(exc))
 
     def _deleted(self, path: str) -> None:
         resolved = os.path.abspath(os.fspath(path))
         if not self._path_is_within_root(resolved):
             return
+        norm_resolved = self._norm_key(resolved)
         with self._lock:
-            self._retry_counts.pop(resolved, None)
-            old = self._last_seen_hashes.pop(resolved, None)
+            self._retry_counts.pop(norm_resolved, None)
+            old = self._last_seen_hashes.pop(norm_resolved, None)
         if not self._trusted(resolved):
             return
         try:
@@ -529,7 +550,7 @@ class FileMonitor:
         src_root = Path(src_path)
         for old_path in self._paths_under(str(src_root)):
             try:
-                relative = Path(old_path).relative_to(src_root)
+                relative = Path(os.path.relpath(old_path, src_root))
                 new_path = dst_root / relative
             except ValueError:
                 continue
@@ -545,9 +566,11 @@ class FileMonitor:
         dst = os.path.abspath(os.fspath(destination))
         if not self._path_is_within_root(src):
             return
+        norm_src = self._norm_key(src)
+        norm_dst = self._norm_key(dst)
         with self._lock:
-            self._retry_counts.pop(src, None)
-            old = self._last_seen_hashes.pop(src, None)
+            self._retry_counts.pop(norm_src, None)
+            old = self._last_seen_hashes.pop(norm_src, None)
         if not self._trusted(src):
             return
         try:
@@ -600,7 +623,7 @@ class FileMonitor:
                                  details=f"Xeşlaş vaqtida özgardi; qayta tekşiriladi: {dst}")
                     return
                 with self._lock:
-                    self._last_seen_hashes[dst] = new_hash
+                    self._last_seen_hashes[norm_dst] = new_hash
         except OSError as exc:
             self._record("ERROR", dst, None, old, details=f"Köçirilgan fayl xeşini hisoblaşda xato: {exc}")
         self._record("MOVED", src, new_hash, old, details=f"Yangi manzil: {dst}")

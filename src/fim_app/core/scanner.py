@@ -85,6 +85,11 @@ def scan_directory_detailed(
         raise NotADirectoryError(f"Katalog emas: {root}")
     if not follow_symlinks and has_reparse_component(root):
         raise OSError(f"Kuzatuvning asosiy jildi ramziy havola yoki maxsus yönaltirilgan manzil bölişi mumkin emas: {root}")
+    # Reparse-point yo'qligi tasdiqlangach, Windows 8.3 qisqa yo'llarini (RUNNER~1 kabi)
+    # uzun shaklga keltirish uchun rootni bir marta resolve() qilamiz va yana tekshiramiz.
+    root = root.resolve(strict=True)
+    if not follow_symlinks and has_reparse_component(root):
+        raise OSError(f"Kuzatuvning asosiy jildi ramziy havola yoki maxsus yönaltirilgan manzil bölişi mumkin emas: {root}")
 
     results: dict[str, str] = {}
     errors: list[ScanError] = []
@@ -114,7 +119,7 @@ def scan_directory_detailed(
                     digest = _stable_sha256(path)
                     # resolve() ishlatilmaydi: symlink yo'nalishini skanerlashdan keyin
                     # qayta yechib, boshqa fayl yo'lini baseline'ga yozib qo'ymaslik uchun.
-                    results[os.path.normcase(os.path.abspath(os.fspath(path)))] = digest
+                    results[os.path.abspath(os.fspath(path))] = digest
             except OSError as exc:
                 errors.append(ScanError(str(path), str(exc)))
     return results, errors

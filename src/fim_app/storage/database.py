@@ -10,9 +10,10 @@ import subprocess
 import tempfile
 import threading
 import zipfile
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from fim_app.security.baseline import BaselineIntegrity, _restrict_acl
 from fim_app.core.hash_engine import has_reparse_component
@@ -40,7 +41,8 @@ class Database:
         self.signature_path = self.database_path.with_suffix(self.database_path.suffix + ".baseline.sig")
         self._lock = threading.RLock()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         # DB fayli yoki uning ota kataloglari link bo'lsa SQLite targetga ergashmasin.
         if has_reparse_component(self.database_path.parent):
             raise PermissionError("Ma'lumotlar bazasi jildi ramziy havola yoki maxsus yönaltirilgan manzil bölişi mumkin emas.")
@@ -54,10 +56,14 @@ class Database:
                     self._storage_acl_ready = True
         connection = sqlite3.connect(self.database_path, timeout=15)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
-        connection.execute("PRAGMA busy_timeout = 15000")
-        connection.execute("PRAGMA trusted_schema = OFF")
-        return connection
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA busy_timeout = 15000")
+            connection.execute("PRAGMA trusted_schema = OFF")
+            with connection:
+                yield connection
+        finally:
+            connection.close()
 
     @staticmethod
     def _records(connection: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -158,12 +164,31 @@ class Database:
         if has_reparse_component(candidate):
             raise ValueError(f"Etalon fayli ramziy havola yoki maxsus yönaltirilgan manzil içida joylaşgan: {candidate}")
         try:
-            common = Path(os.path.commonpath((str(normalized_root), str(candidate))))
+            common = os.path.normcase(os.path.commonpath((str(normalized_root), str(candidate))))
         except ValueError as exc:
             raise ValueError("Etalon fayli asosiy jilddan taşqarida") from exc
-        if os.path.normcase(str(common)) != os.path.normcase(str(normalized_root)) or candidate == normalized_root:
+        norm_root = os.path.normcase(str(normalized_root))
+        norm_candidate = os.path.normcase(str(candidate))
+        if common != norm_root or norm_candidate == norm_root:
             raise ValueError(f"Etalon fayli asosiy jild içida bölişi kerak: {candidate}")
-        return os.path.normcase(str(candidate))
+        return str(candidate)
+
+    @staticmethod
+    def _find_baseline_row(connection: sqlite3.Connection, path: str) -> sqlite3.Row | None:
+        row = connection.execute(
+            "SELECT path, sha256, size, mtime_ns, updated_at FROM baseline WHERE path=?",
+            (path,),
+        ).fetchone()
+        if row is not None or os.name != "nt":
+            return row
+        target_norm = os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+        for candidate in connection.execute(
+            "SELECT path, sha256, size, mtime_ns, updated_at FROM baseline"
+        ):
+            stored_norm = os.path.normcase(os.path.abspath(os.path.expanduser(str(candidate["path"]))))
+            if stored_norm == target_norm:
+                return candidate
+        return None
 
     def verify_baseline_root(self, directory: str | Path) -> bool:
         try:
@@ -269,21 +294,20 @@ class Database:
             if not self.verify_baseline_integrity():
                 raise PermissionError("Etalon bazasi işonçli emas; özgartiriş taqiqlandi.")
             path = self._normalize_baseline_path(path, self._baseline_root(connection))
+            existing = self._find_baseline_row(connection, path)
+            target_path = str(existing["path"]) if existing is not None else path
             connection.execute("""
                 INSERT INTO baseline(path, sha256, size, mtime_ns, updated_at)
                 VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
                 ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256,
                 size=excluded.size, mtime_ns=excluded.mtime_ns, updated_at=CURRENT_TIMESTAMP
-            """, (path, digest, size, mtime_ns))
+            """, (target_path, digest, size, mtime_ns))
             self._write_signature(connection)
 
     def get_baseline(self, path: str) -> dict[str, Any] | None:
         self._require_trusted_baseline()
         with self._connect() as connection:
-            row = connection.execute(
-                "SELECT path, sha256, size, mtime_ns, updated_at FROM baseline WHERE path=?",
-                (path,),
-            ).fetchone()
+            row = self._find_baseline_row(connection, path)
             return dict(row) if row else None
 
     def get_all_baseline(self) -> list[dict[str, Any]]:
@@ -299,7 +323,9 @@ class Database:
             if not self.verify_baseline_integrity():
                 raise PermissionError("Etalon bazasi işonçli emas; özgartiriş taqiqlandi.")
             path = self._normalize_baseline_path(path, self._baseline_root(connection))
-            connection.execute("DELETE FROM baseline WHERE path=?", (path,))
+            existing = self._find_baseline_row(connection, path)
+            target_path = str(existing["path"]) if existing is not None else path
+            connection.execute("DELETE FROM baseline WHERE path=?", (target_path,))
             self._write_signature(connection)
 
     @staticmethod
@@ -588,16 +614,11 @@ class Database:
             snapshot_guard = work / "fim.db.event.guard"
 
             # SQLite online backup WAL ichidagi tasdiqlangan tranzaksiyalarni ham oladi.
-            source = self._connect()
-            backup = sqlite3.connect(snapshot_db)
-            try:
+            with self._connect() as source, closing(sqlite3.connect(snapshot_db)) as backup:
                 source.backup(backup)
                 check = backup.execute("PRAGMA integrity_check").fetchone()
                 if not check or str(check[0]).lower() != "ok":
                     raise sqlite3.DatabaseError("Zaxira ma'lumotlar bazasi SQLite yaxlitlik tekşiruvidan ötmadi.")
-            finally:
-                backup.close()
-                source.close()
 
             _restrict_acl(snapshot_db)
             snapshot_database = Database(snapshot_db, integrity=self.integrity)
