@@ -2,7 +2,7 @@ name: FIM automated tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "fix/**"]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -21,7 +21,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-      - name: Run tests
+      - name: Run previously failing regression test
+        env:
+          PYTHONPATH: src
+        run: >-
+          python -m pytest -q
+          tests/test_file_selection_integrity.py::test_ui_controller_file_selection_overwrite_guard_restore_consent_and_event_columns
+      - name: Run full test suite
         env:
           PYTHONPATH: src
         run: python -m pytest -q
