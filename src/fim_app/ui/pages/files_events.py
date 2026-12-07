@@ -37,21 +37,37 @@ def build_files_page(app, parent: tk.Frame) -> None:
 
     top_row = tk.Frame(bar, bg=Palette.PANEL)
     top_row.pack(fill="x", pady=(0, 8))
-    tk.Label(top_row, text="FAYL YOKI XESH IZLASH:", bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(side="left", padx=(0, 8))
+    top_row.grid_columnconfigure(1, weight=1)
+    tk.Label(
+        top_row, text="QIDIRUV", bg=Palette.PANEL, fg=Palette.MUTED,
+        font=("Segoe UI Semibold", 8), anchor="w",
+    ).grid(row=0, column=0, sticky="w", padx=(0, 8))
     app.files_search = tk.StringVar(value="")
     search = ttk.Entry(top_row, textvariable=app.files_search)
-    search.pack(side="left", fill="x", expand=True)
+    search.grid(row=0, column=1, sticky="ew", padx=(0, 10))
     search.bind("<KeyRelease>", lambda _e: app._refresh_files_page(preserve_comparison=True))
-    ttk.Button(top_row, text="Bitta fayl…", command=app._choose_single_file).pack(side="left", padx=(8, 0))
-    ttk.Button(top_row, text="Bir nechta fayl…", command=app._choose_multiple_files).pack(side="left", padx=(6, 0))
-    ttk.Button(top_row, text="Jildni tanlash  ↗", command=app._choose_folder).pack(side="left", padx=(6, 0))
-    ttk.Button(top_row, text="Etalon yaratish (F2)", style="Accent.TButton", command=app._scan_baseline).pack(side="left", padx=(6, 0))
+    ttk.Button(top_row, text="Bitta fayl…", command=app._choose_single_file).grid(row=0, column=2, padx=(0, 6))
+    ttk.Button(top_row, text="Bir nechta fayl…", command=app._choose_multiple_files).grid(row=0, column=3, padx=(0, 6))
+    ttk.Button(top_row, text="Jildni tanlash  ↗", command=app._choose_folder).grid(row=0, column=4)
 
     action_row = tk.Frame(bar, bg=Palette.PANEL)
     action_row.pack(fill="x")
-    ttk.Button(action_row, text="Disk bilan solishtirish", style="Primary.TButton", command=app._compare_files_with_disk).pack(side="left", padx=(0, 8))
-    ttk.Button(action_row, text="Tanlangan faylni tekshirish", command=app._verify_selected_baseline_file).pack(side="left", padx=(0, 8))
-    ttk.Button(action_row, text="Tanlangan faylni zaxiradan tiklash", command=app._restore_selected_baseline_file).pack(side="left", padx=(0, 8))
+    ttk.Button(
+        action_row, text="Etalon yaratish (F2)", style="Accent.TButton",
+        command=app._scan_baseline,
+    ).pack(side="left", padx=(0, 6))
+    ttk.Button(
+        action_row, text="Disk bilan solishtirish", style="Primary.TButton",
+        command=app._compare_files_with_disk,
+    ).pack(side="left", padx=(0, 6))
+    ttk.Button(
+        action_row, text="Tanlangan faylni tekshirish",
+        command=app._verify_selected_baseline_file,
+    ).pack(side="left", padx=(0, 6))
+    ttk.Button(
+        action_row, text="Tanlangan faylni zaxiradan tiklash",
+        command=app._restore_selected_baseline_file,
+    ).pack(side="left", padx=(0, 6))
     ttk.Button(action_row, text="Yangilash (F5)", command=app._refresh_files_page).pack(side="right")
 
     tbl_outer, tbl_inner = create_card_panel(content, padding_x=12, padding_y=12)
@@ -79,11 +95,11 @@ def build_files_page(app, parent: tk.Frame) -> None:
     x_scr.grid(row=1, column=0, sticky="ew")
     wrap.grid_rowconfigure(0, weight=1)
     wrap.grid_columnconfigure(0, weight=1)
-    app.files_table.tag_configure("ok", foreground=Palette.ACCENT)
-    app.files_table.tag_configure("changed", foreground="#ff7188", background="#281b2a")
-    app.files_table.tag_configure("missing", foreground=Palette.YELLOW)
-    app.files_table.tag_configure("new", foreground=Palette.BLUE)
-    app.files_table.tag_configure("unknown", foreground=Palette.MUTED)
+    app.files_table.tag_configure("ok", foreground=Palette.ACCENT, background="#142d2d")
+    app.files_table.tag_configure("changed", foreground=Palette.YELLOW, background="#30291b")
+    app.files_table.tag_configure("missing", foreground=Palette.RED, background="#321f2a")
+    app.files_table.tag_configure("new", foreground=Palette.BLUE, background="#192b43")
+    app.files_table.tag_configure("unknown", foreground=Palette.MUTED, background=Palette.CARD)
     app.files_table.bind("<Double-1>", lambda _e: app._verify_selected_baseline_file())
 
 
@@ -112,12 +128,17 @@ def build_events_page(app, parent: tk.Frame) -> None:
     ).pack(side="right")
 
     tools_row1 = tk.Frame(section, bg=Palette.PANEL)
-    tools_row1.pack(fill="x", pady=(0, 6))
+    tools_row1.pack(fill="x", pady=(0, 8))
+    tools_row1.grid_columnconfigure(1, weight=1)
+    tk.Label(
+        tools_row1, text="QIDIRUV", bg=Palette.PANEL, fg=Palette.MUTED,
+        font=("Segoe UI Semibold", 8), anchor="w",
+    ).grid(row=0, column=0, sticky="w", padx=(0, 8))
     app.event_search = tk.StringVar(value="")
     app.risk_filter = tk.StringVar(value="Barcha darajalar")
     search = ttk.Entry(tools_row1, textvariable=app.event_search)
     app.search_entry = search
-    search.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    search.grid(row=0, column=1, sticky="ew", padx=(0, 8))
     search.insert(0, "Hodisani izlash...")
     search.bind("<FocusIn>", lambda _e: search.delete(0, "end") if search.get() == "Hodisani izlash..." else None)
     search.bind("<KeyRelease>", lambda _e: app._refresh_events())
@@ -125,10 +146,15 @@ def build_events_page(app, parent: tk.Frame) -> None:
         tools_row1, textvariable=app.risk_filter, state="readonly", width=16,
         values=("Barcha darajalar", "JIDDIY", "YUQORI", "O‘RTA", "PAST", "ANIQLANMAGAN"),
     )
-    risk_select.pack(side="left", padx=(0, 8))
+    risk_select.grid(row=0, column=2, padx=(0, 8))
     risk_select.bind("<<ComboboxSelected>>", lambda _e: app._refresh_events())
-    ttk.Button(tools_row1, text="Qayta yuklash (F5)", command=app._refresh_events).pack(side="left", padx=(0, 6))
-    ttk.Button(tools_row1, text="Tozalash (Esc)", command=app._clear_event_filters).pack(side="left")
+    ttk.Button(
+        tools_row1, text="Qayta yuklash (F5)", style="Primary.TButton",
+        command=app._refresh_events,
+    ).grid(row=0, column=3, padx=(0, 6))
+    ttk.Button(
+        tools_row1, text="Tozalash (Esc)", command=app._clear_event_filters,
+    ).grid(row=0, column=4)
 
     tools_row2 = tk.Frame(section, bg=Palette.PANEL)
     tools_row2.pack(fill="x", pady=(0, 8))
@@ -188,11 +214,21 @@ def build_events_page(app, parent: tk.Frame) -> None:
     ttk.Button(insp_top, text="Manzilni nusxalash", command=app._copy_selected_path).pack(side="right", padx=(0, 6))
 
     app.event_inspector_body = tk.Label(
-        insp, text="—", bg=Palette.PANEL, fg=Palette.MUTED,
-        font=("Consolas", 9), justify="left", anchor="w", wraplength=760,
+        insp,
+        text="—",
+        bg=Palette.CARD,
+        fg=Palette.TEXT,
+        font=("Consolas", 9.5),
+        justify="left",
+        anchor="w",
+        wraplength=760,
+        padx=12,
+        pady=10,
+        relief="flat",
     )
-    app.event_inspector_body.pack(fill="x", pady=(6, 0))
+    app.event_inspector_body.pack(fill="x", pady=(10, 0))
     insp.bind(
         "<Configure>",
         lambda e: app.event_inspector_body.configure(wraplength=max(320, e.width - 28)),
+        add="+",
     )
