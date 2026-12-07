@@ -415,7 +415,7 @@ class FIMDashboard:
         ).pack(anchor="w", padx=9, pady=(7, 3))
         tk.Label(
             side_info,
-            text=f"Saqlash jildi:\\n{self.database.database_path.parent}",
+            text=f"Saqlash jildi:\n{self.database.database_path.parent}",
             bg=Palette.PANEL,
             fg=self.MUTED,
             font=("Segoe UI", 8),
