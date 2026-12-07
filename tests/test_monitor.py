@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import hashlib
 import sqlite3
 import threading
+import time
 
 import pytest
 
@@ -40,8 +41,6 @@ def test_move_event_preserves_source_baseline(tmp_path: Path) -> None:
     assert database.verify_baseline_integrity()
     assert database.get_events(1)[0]["event_type"] == "MOVED"
     monitor.stop()
-
-
 
 
 def test_file_delete_handler_queues_debounced_confirmation(tmp_path: Path, monkeypatch) -> None:
@@ -87,7 +86,7 @@ def test_confirm_missing_requeues_when_file_reappears(tmp_path: Path, monkeypatc
 def test_confirm_missing_suppresses_recent_move_source(tmp_path: Path) -> None:
     target = tmp_path / "moved-away.txt"
     monitor = FileMonitor(tmp_path, debounce_seconds=0.1)
-    monitor._recent_moves[monitor._norm_key(target)] = __import__("time").monotonic()
+    monitor._recent_moves[monitor._norm_key(target)] = time.monotonic()
     recorded = []
     monitor.callback = recorded.append
     monitor._confirm_missing(str(target), threading.Event())
