@@ -27,7 +27,43 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_file_selection_integrity.py::test_ui_controller_file_selection_overwrite_guard_restore_consent_and_event_columns
-      - name: Run full test suite
+      - name: Critical SHA-256 test
         env:
           PYTHONPATH: src
-        run: python -m pytest -q
+        run: python -m pytest -q tests/test_hash_engine.py::test_sha256_matches_standard_library
+      - name: Critical selected-file baseline test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_file_selection_integrity.py::test_single_and_multi_file_baseline_scope_and_tamper_detection
+      - name: Critical selected-file monitoring test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_file_selection_integrity.py::test_monitor_target_files_watches_only_selected_files_and_reconciles
+      - name: Critical folder comparison and event test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_file_selection_integrity.py::test_verify_integrity_reports_all_five_statuses_and_records_events
+      - name: Critical backup consent and hash verification test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_file_selection_integrity.py::test_backup_restore_verifies_post_replace_hash_and_matching_paths
+      - name: Critical HMAC tamper rejection test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_baseline.py::test_database_rejects_tampered_baseline_rows
+      - name: Critical migration rollback test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_migration.py::test_migrate_legacy_data_rolls_back_on_tampered_journal_or_corrupt_backup
+      - name: Critical nine-screen UI structure test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q tests/test_ui_structure.py::TestUIStructure::test_nav_items_define_all_nine_screens_in_order tests/test_ui_structure.py::TestUIStructure::test_all_page_app_references_and_button_commands_resolve_on_dashboard
+      - name: GUI navigation smoke test
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q -rs tests/test_ui_structure.py::TestUIStructure::test_dashboard_smoke_navigation_across_all_nine_screens
+      - name: Run full test suite with skip reasons
+        env:
+          PYTHONPATH: src
+        run: python -m pytest -q -rs
