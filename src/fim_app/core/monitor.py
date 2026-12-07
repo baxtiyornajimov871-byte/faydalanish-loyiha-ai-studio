@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import os
-from typing import Callable
+from typing import Any, Callable
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -17,7 +17,7 @@ from watchdog.observers import Observer
 from fim_app.core.hash_engine import calculate_sha256, has_reparse_component
 from fim_app.storage.database import Database
 
-EventCallback = Callable[[dict[str, str | None]], None]
+EventCallback = Callable[[dict[str, Any]], None]
 
 
 class _Handler(FileSystemEventHandler):
@@ -796,11 +796,17 @@ class FileMonitor:
         # Bu maydon hodisani kuzatgan dastur jarayonini qayd etadi; faylni o'zgartirgan
         # tashqi jarayonni Windows audit sozlamalarisiz ishonchli aniqlab bo'lmaydi.
         audit_details = (f"{details}\n" if details else "") + self._observer_context
-        payload = {"event_type": event_type, "path": path, "old_sha256": old_hash,
-                   "new_sha256": new_hash, "details": audit_details}
+        payload: dict[str, Any] = {
+            "event_type": event_type,
+            "path": path,
+            "old_sha256": old_hash,
+            "new_sha256": new_hash,
+            "details": audit_details,
+        }
         if self.database:
             try:
-                self.database.add_event(event_type, path, old_hash, new_hash, audit_details)
+                event_id = self.database.add_event(event_type, path, old_hash, new_hash, audit_details)
+                payload["id"] = event_id
             except Exception as exc:
                 payload["details"] = f"{details or ''} | Jurnalga yoziş xatosi: {exc}".strip()
                 try:
