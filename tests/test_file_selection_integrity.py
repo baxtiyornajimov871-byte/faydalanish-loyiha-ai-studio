@@ -907,14 +907,10 @@ def test_ui_controller_file_selection_overwrite_guard_restore_consent_and_event_
 def test_windows_case_preservation_and_case_insensitive_dedup(
     tmp_path: Path, monkeypatch
 ) -> None:
-    import ntpath
     from fim_app.core.alerts import AlertManager
 
-    def win_like_normcase(value) -> str:
-        raw = os.fspath(value)
-        return ntpath.normcase(raw) if os.name == "nt" else str(raw).lower()
-
-    monkeypatch.setattr(os.path, "normcase", win_like_normcase)
+    if os.name != "nt":
+        monkeypatch.setattr(os.path, "normcase", lambda value: os.fspath(value).lower())
 
     mixed_dir = tmp_path / "MixedCaseRoot" / "SubFolder"
     other_dir = tmp_path / "OtherMixedDir"
@@ -1216,8 +1212,20 @@ def test_forensic_diagnostics_files_compare_navigation_and_settings_reload(
     ctrl.bak_card_verified = FakeWidget()
     ctrl.root = SimpleNamespace(winfo_exists=lambda: True)
 
+    ctrl._refresh_reports_page = lambda: None
+
     done_event = threading.Event()
-    ctrl._safe_after = lambda _ms, cb: (cb(), done_event.set())[-1]
+    callback_errors: list[BaseException] = []
+
+    def _run_after(_ms: int, cb) -> None:
+        try:
+            cb()
+        except BaseException as exc:  # pragma: no cover - test diagnostic
+            callback_errors.append(exc)
+        finally:
+            done_event.set()
+
+    ctrl._safe_after = _run_after
     monkeypatch.setattr(ui_app_mod.messagebox, "showinfo", lambda *_a, **_kw: None)
     monkeypatch.setattr(ui_app_mod.messagebox, "showwarning", lambda *_a, **_kw: None)
 
@@ -1244,6 +1252,7 @@ def test_forensic_diagnostics_files_compare_navigation_and_settings_reload(
     done_event.clear()
     ctrl._compare_files_with_disk()
     assert done_event.wait(timeout=5.0)
+    assert not callback_errors
     assert ctrl.files_card_changed.text == "1 ta farq"
     assert any(vals[5] == "O‘zgargan" for vals, _tags in ctrl.files_table.rows)
 
@@ -1257,6 +1266,7 @@ def test_forensic_diagnostics_files_compare_navigation_and_settings_reload(
     done_event.clear()
     ctrl._compare_files_with_disk()
     assert done_event.wait(timeout=5.0)
+    assert not callback_errors
     assert ctrl.files_card_changed.text == "0 ta farq"
     assert any(vals[5] == "Yaxlit" for vals, _tags in ctrl.files_table.rows)
 
