@@ -58,11 +58,11 @@ jobs:
       - name: Critical nine-screen UI structure test
         env:
           PYTHONPATH: src
-        run: python -m pytest -q tests/test_ui_structure.py::TestUIStructure::test_nav_items_define_all_nine_screens_in_order tests/test_ui_structure.py::TestUIStructure::test_all_page_app_references_and_button_commands_resolve_on_dashboard
+        run: python -m pytest -q tests/test_ui_structure.py::UIStructureTests::test_nav_items_define_all_nine_screens_in_order tests/test_ui_structure.py::UIStructureTests::test_all_page_app_references_and_button_commands_resolve_on_dashboard
       - name: GUI navigation smoke test
         env:
           PYTHONPATH: src
-        run: python -m pytest -q -rs tests/test_ui_structure.py::TestUIStructure::test_dashboard_smoke_navigation_across_all_nine_screens
+        run: python -m pytest -q -rs tests/test_ui_structure.py::UIStructureTests::test_dashboard_smoke_navigation_across_all_nine_screens
       - name: Run full test suite with skip reasons
         env:
           PYTHONPATH: src
