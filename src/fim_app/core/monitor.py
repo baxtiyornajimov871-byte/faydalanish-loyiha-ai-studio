@@ -325,7 +325,10 @@ class FileMonitor:
                 from fim_app.core.scanner import scan_files_detailed
                 current, errors = scan_files_detailed(self.target_files)
                 current_norm = {self._norm_key(path): (path, digest) for path, digest in current.items()}
-                error_norm = {self._norm_key(err.path): (err.path, err.error) for err in errors}
+                error_norm = {
+                    self._norm_key(err.path): (err.path, err.error, bool(getattr(err, "is_security_error", False)))
+                    for err in errors
+                }
                 for norm_path in sorted(expected.keys() - current_norm.keys()):
                     if self._reconcile_cancel.is_set():
                         return
@@ -343,7 +346,8 @@ class FileMonitor:
                         self._record("ERROR", old_path, None, details=f"Boşlanğiç tekşiruv xatosi: {exc}")
                     else:
                         err_info = error_norm.get(norm_path)
-                        self._record("ERROR", old_path, None,
+                        evt_type = "SECURITY_ERROR" if (err_info and err_info[2]) else "ERROR"
+                        self._record(evt_type, old_path, None,
                                      details=err_info[1] if err_info else "Faylni öqib bölmadi")
                 for norm_path, (path, digest) in current_norm.items():
                     if self._reconcile_cancel.is_set():
@@ -358,8 +362,13 @@ class FileMonitor:
             from fim_app.core.scanner import scan_directory_detailed
             current, errors = scan_directory_detailed(self.directory)
             if errors:
-                self._record("ERROR", str(self.directory), None,
-                             details=f"Boşlanğiç taqqoslaş töliq bajarilmadi: {len(errors)} ta skan xatosi")
+                sec_errors = [err for err in errors if getattr(err, "is_security_error", False)]
+                other_errors = [err for err in errors if not getattr(err, "is_security_error", False)]
+                for err in sec_errors:
+                    self._record("SECURITY_ERROR", err.path, None, details=err.error)
+                if other_errors:
+                    self._record("ERROR", str(self.directory), None,
+                                 details=f"Boşlanğiç taqqoslaş töliq bajarilmadi: {len(other_errors)} ta skan xatosi")
                 return
             current_norm = {self._norm_key(path): (path, digest) for path, digest in current.items()}
             for norm_path in sorted(expected.keys() - current_norm.keys()):
@@ -657,8 +666,13 @@ class FileMonitor:
                 from fim_app.core.scanner import scan_directory_detailed
                 current, errors = scan_directory_detailed(dst_root)
                 if errors:
-                    self._record("ERROR", str(dst_root), None,
-                                 details=f"Köçirilgan jildni töliq tekşirib bölmadi: {len(errors)} ta xato")
+                    sec_errors = [err for err in errors if getattr(err, "is_security_error", False)]
+                    other_errors = [err for err in errors if not getattr(err, "is_security_error", False)]
+                    for err in sec_errors:
+                        self._record("SECURITY_ERROR", err.path, None, details=err.error)
+                    if other_errors:
+                        self._record("ERROR", str(dst_root), None,
+                                     details=f"Köçirilgan jildni töliq tekşirib bölmadi: {len(other_errors)} ta xato")
                     return
                 for path in current:
                     self._queue("CREATED", path)

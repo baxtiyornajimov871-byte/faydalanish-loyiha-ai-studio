@@ -58,7 +58,49 @@ def test_scanner_skips_symlink_directory_by_default(tmp_path: Path) -> None:
         pytest.skip("Directory symlinks are not available on this platform")
     results, errors = scanner.scan_directory_detailed(root)
     assert str(target.resolve()) not in results
-    assert not errors
+    assert any(err.path == str(link) and err.is_security_error for err in errors)
+
+
+def test_scanner_reports_file_symlink_and_reparse_errors_without_hashing(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    secret = outside / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    normal = root / "normal.txt"
+    normal.write_text("ok", encoding="utf-8")
+
+    file_link = root / "file_link.txt"
+    try:
+        file_link.symlink_to(secret)
+    except (OSError, NotImplementedError):
+        pytest.skip("File symlinks are not available on this platform")
+
+    results, errors = scanner.scan_directory_detailed(root)
+    assert str(normal.resolve()) in results
+    assert str(file_link) not in results
+    assert str(secret.resolve()) not in results
+    assert any(err.path == str(file_link) and err.is_security_error for err in errors)
+
+    # Reparse attribute (0x400) simulyatsiyasi
+    reparse_file = root / "reparse_like.txt"
+    reparse_file.write_text("rep", encoding="utf-8")
+    real_lstat = Path.lstat
+
+    def fake_lstat(self: Path):
+        info = real_lstat(self)
+        if self == reparse_file:
+            return type("FakeStat", (), {
+                "st_mode": info.st_mode,
+                "st_file_attributes": 0x400,
+            })()
+        return info
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    results2, errors2 = scanner.scan_directory_detailed(root)
+    assert str(reparse_file.resolve()) not in results2
+    assert any(err.path == str(reparse_file) and err.is_security_error for err in errors2)
 
 
 def test_scanner_reports_reparse_inspection_errors(tmp_path: Path, monkeypatch) -> None:

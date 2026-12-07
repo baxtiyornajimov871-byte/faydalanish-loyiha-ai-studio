@@ -205,6 +205,8 @@ class BackupStore:
             if has_reparse_component(target.parent) or has_reparse_component(target):
                 raise PermissionError("Tiklaşdan oldin manzil maxsus yönaltirilgan manzil bilan almaştirildi")
             os.replace(temporary, target)
+            if has_reparse_component(target) or calculate_sha256(target) != expected:
+                raise OSError("Tiklangandan söng fayl xeşi yoki yöl xavfsizligi tekşiruvdan ötmadi")
             return target
         finally:
             temporary.unlink(missing_ok=True)

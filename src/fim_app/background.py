@@ -130,6 +130,24 @@ def _worker_logger() -> logging.Logger:
     return logger
 
 
+def last_worker_error_line() -> str | None:
+    """worker.log faylidan oxirgi aniq ERROR sababini xavfsiz ajratib oladi."""
+    try:
+        if not WORKER_LOG.is_file() or has_reparse_component(WORKER_LOG):
+            return None
+        lines = WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if " | ERROR | " in line:
+            reason = line.split(" | ERROR | ", 1)[1].strip()
+            return reason[:300] if reason else None
+        if " | CRITICAL | " in line:
+            reason = line.split(" | CRITICAL | ", 1)[1].strip()
+            return reason[:300] if reason else None
+    return None
+
+
 def _pid_is_running(pid: int) -> bool:
     if pid <= 0:
         return False
@@ -270,7 +288,9 @@ def start_background_worker(directory: str | Path) -> tuple[bool, str]:
             time.sleep(0.05)
             exit_code = process.poll()
             if exit_code is not None and exit_code != 0:
-                return False, f"Fon kuzatuvi ishga tushmadi (chiqish kodi: {exit_code})."
+                reason = last_worker_error_line()
+                suffix = f" Sabab: {reason}" if reason else ""
+                return False, f"Fon kuzatuvi ishga tushmadi (chiqish kodi: {exit_code}).{suffix}"
             return True, f"Fon kuzatuvini ishga tushirish buyrug‘i yuborildi (PID {process.pid}); pastdagi holat satrini tekshiring."
     except Exception as exc:
         return False, f"Fon kuzatuvini ishga tushirib bo‘lmadi: {exc}"
@@ -301,21 +321,7 @@ def run_background_worker(directory: str | Path) -> int:
     logger = logging.getLogger("fim.worker")
     prefs = load_preferences(DATABASE_PATH.parent / "ui_settings.json")
     database = Database(DATABASE_PATH)
-    target_files = None
-    monitor_dir: str | Path = directory
-    if DATABASE_PATH.is_file() and database.verify_baseline_integrity():
-        scope_getter = getattr(database, "get_baseline_scope", None)
-        if callable(scope_getter):
-            scope_type, scope_value = scope_getter()
-            if scope_type == "files" and scope_value:
-                target_files = scope_value
-                monitor_dir = Path(scope_value[0]).parent
-    monitor = FileMonitor(
-        monitor_dir,
-        database,
-        debounce_seconds=prefs.debounce_seconds,
-        target_files=target_files,
-    )
+    monitor: FileMonitor | None = None
     owns_worker = False
     try:
         APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -330,20 +336,38 @@ def run_background_worker(directory: str | Path) -> int:
         logger = _worker_logger()
         if not DATABASE_PATH.is_file() or not database.verify_baseline_integrity():
             raise PermissionError("Etalon bazasi mavjud emas yoki HMAC imzosi tekshiruvdan o‘tmadi.")
-        if target_files is not None:
-            if not database.verify_baseline_targets(target_files):
+
+        target_files = None
+        monitor_dir: str | Path = directory
+        scope_getter = getattr(database, "get_baseline_scope", None)
+        scope_type, scope_value = scope_getter() if callable(scope_getter) else ("folder", None)
+        if scope_type == "files":
+            if not scope_value or not database.verify_baseline_targets(scope_value):
                 raise PermissionError("Fon jarayoni uchun tanlangan fayllar etalon bilan mos emas.")
-            if str(directory) != FILES_SCOPE_SENTINEL and Path(directory).is_file():
-                # Bitta fayl to'g'ridan-to'g'ri CLI orqali berilgan bo'lsa ham mosligini tekshiramiz.
-                if os.path.normcase(os.path.abspath(os.fspath(directory))) not in {
-                    os.path.normcase(os.path.abspath(str(p))) for p in target_files
+            if str(directory) != FILES_SCOPE_SENTINEL:
+                candidate_path = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
+                if not candidate_path.is_file():
+                    raise PermissionError(
+                        "Fon jarayoniga jild ko‘rsatilgan, ammo etalon tanlangan fayllar rejimida yaratilgan."
+                    )
+                if os.path.normcase(str(candidate_path)) not in {
+                    os.path.normcase(os.path.abspath(str(p))) for p in scope_value
                 }:
                     raise PermissionError("Fon jarayoni uchun ko‘rsatilgan fayl etalon bilan mos emas.")
+            target_files = scope_value
+            monitor_dir = Path(scope_value[0]).parent
             scope_label = f"{len(target_files)} ta tanlangan fayl"
         else:
             if str(directory) == FILES_SCOPE_SENTINEL or not database.verify_baseline_root(directory):
                 raise PermissionError("Fon jarayoni uchun tanlangan jild etalon bilan mos emas.")
             scope_label = str(directory)
+
+        monitor = FileMonitor(
+            monitor_dir,
+            database,
+            debounce_seconds=prefs.debounce_seconds,
+            target_files=target_files,
+        )
         logger.info("Fon kuzatuvi ishga tushmoqda: %s", scope_label)
         monitor.start()
         try:
@@ -380,7 +404,8 @@ def run_background_worker(directory: str | Path) -> int:
             pass
         return 1
     finally:
-        monitor.stop()
+        if monitor is not None:
+            monitor.stop()
         if owns_worker:
             PID_FILE.unlink(missing_ok=True)
             STOP_FILE.unlink(missing_ok=True)

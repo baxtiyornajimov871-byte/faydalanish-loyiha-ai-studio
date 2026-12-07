@@ -16,6 +16,7 @@ from fim_app.background import (
     FILES_SCOPE_SENTINEL,
     WORKER_LOG,
     background_worker_status,
+    last_worker_error_line,
     start_background_worker,
     stop_background_worker,
 )
@@ -135,6 +136,7 @@ class FIMDashboard:
         configure_styles(self.root)
         self._build_layout()
         self._bind_shortcuts()
+        self._restore_baseline_selection_state()
         self._refresh_all_views()
         self.show_screen("dashboard")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -522,23 +524,115 @@ class FIMDashboard:
         extra = "…" if len(paths) > 3 else ""
         return f"{len(paths)} ta tanlangan fayl ({names}{extra})"
 
+    def _clear_selection_comparison_cache(self) -> None:
+        self._last_files_comparison = None
+        self._last_files_findings = None
+        self._last_files_diff_count = None
+
+    def _restore_baseline_selection_state(self) -> None:
+        """Dastur ochilganda imzolangan etalon qamrovini xavfsiz tiklaydi."""
+        try:
+            scope_type, scope_value = self.database.get_baseline_scope()
+        except Exception as exc:
+            self._selection_mode = "folder"
+            self._selected_files = []
+            self._selection_display = ""
+            self.folder.set("")
+            self.status.set("Ogohlantirish: saqlangan etalon HMAC imzosi tasdiqlanmadi")
+            self._safe_after(
+                150,
+                lambda msg=str(exc): messagebox.showwarning(
+                    "Etalon yaxlitligi tasdiqlanmadi",
+                    "Saqlangan etalonning HMAC imzosi tekshiruvdan o‘tmadi, shu sababli avvalgi tanlov avtomatik tiklanmadi.\n\n"
+                    f"Tafsilot: {msg}",
+                    parent=self.root,
+                ),
+            )
+            return
+
+        if scope_type == "files" and isinstance(scope_value, list) and scope_value:
+            deduped: dict[str, str] = {}
+            for item in scope_value:
+                candidate = os.path.abspath(os.path.expanduser(str(item)))
+                deduped.setdefault(os.path.normcase(candidate), candidate)
+            paths = [deduped[key] for key in sorted(deduped)]
+            summary = self._format_files_summary(paths)
+            self._selection_mode = "files"
+            self._selected_files = paths
+            self._selection_display = summary
+            self.folder.set(summary)
+
+            unavailable: list[str] = []
+            for file_path in paths:
+                target = Path(file_path)
+                try:
+                    target.lstat()
+                except OSError:
+                    unavailable.append(f"{file_path} (topilmadi)")
+                    continue
+                if has_reparse_component(target):
+                    unavailable.append(f"{file_path} (ramziy havola yoki maxsus yo‘naltirilgan manzil)")
+                elif not target.is_file():
+                    unavailable.append(f"{file_path} (oddiy fayl emas)")
+            if unavailable:
+                preview = "\n".join(unavailable[:5])
+                extra = f"\n... yana {len(unavailable) - 5} ta fayl" if len(unavailable) > 5 else ""
+                self.status.set(f"Tiklangan tanlovda {len(unavailable)} ta fayl diskda mavjud emas yoki xavfsiz emas")
+                self._safe_after(
+                    150,
+                    lambda msg=preview + extra: messagebox.showwarning(
+                        "Etalon fayllarining ba’zilari topilmadi",
+                        "Avvalgi etalon fayllar tanlovi tiklandi, ammo ayrim fayllar diskda topilmadi yoki xavfsiz emas:\n\n"
+                        f"{msg}\n\n"
+                        "«Disk bilan solishtirish» orqali holatni tekshirishingiz yoki zaxiradan tiklashingiz mumkin.",
+                        parent=self.root,
+                    ),
+                )
+            else:
+                self.status.set(f"Etalon tanlovi tiklandi: {summary}")
+            return
+
+        if scope_type == "folder" and isinstance(scope_value, str) and scope_value:
+            folder_path = os.path.abspath(os.path.expanduser(scope_value))
+            self._selection_mode = "folder"
+            self._selected_files = []
+            self._selection_display = folder_path
+            self.folder.set(folder_path)
+            target_dir = Path(folder_path)
+            if not target_dir.is_dir() or has_reparse_component(target_dir):
+                self.status.set("Ogohlantirish: avvalgi etalon jildi topilmadi yoki xavfsiz emas")
+                self._safe_after(
+                    150,
+                    lambda path_str=folder_path: messagebox.showwarning(
+                        "Etalon jildi mavjud emas",
+                        "Avvalgi etalon jildi tiklandi, ammo u diskda topilmadi yoki ramziy havola/reparse orqali o‘tadi:\n\n"
+                        f"{path_str}",
+                        parent=self.root,
+                    ),
+                )
+            else:
+                self.status.set(f"Etalon jildi tiklandi: {folder_path}")
+
     def _choose_folder(self) -> None:
         selected = filedialog.askdirectory(title="Kuzatiladigan jildni tanlang", parent=self.root)
         if not selected:
             return
+        normalized = os.path.abspath(os.path.expanduser(selected))
         current_mode, current_value = self._resolve_ui_target_selection()
         changing = current_mode != "folder" or (
             isinstance(current_value, str)
             and bool(current_value)
-            and os.path.normcase(os.path.abspath(current_value)) != os.path.normcase(os.path.abspath(selected))
+            and os.path.normcase(os.path.abspath(current_value)) != os.path.normcase(normalized)
         )
         if changing and not self._confirm_target_switch_if_monitoring():
             return
         self._selection_mode = "folder"
         self._selected_files = []
-        self._selection_display = selected
-        self.folder.set(selected)
-        self.status.set(f"Tanlangan jild: {selected}")
+        self._selection_display = normalized
+        self.folder.set(normalized)
+        if changing:
+            self._clear_selection_comparison_cache()
+        self.status.set(f"Tanlangan jild: {normalized}")
         self._refresh_security_page()
 
     def _choose_single_file(self) -> None:
@@ -546,12 +640,18 @@ class FIMDashboard:
         if not selected:
             return
         normalized = os.path.abspath(os.path.expanduser(selected))
-        if not self._confirm_target_switch_if_monitoring():
+        current_mode, current_value = self._resolve_ui_target_selection()
+        changing = current_mode != "files" or not isinstance(current_value, list) or [
+            os.path.normcase(os.path.abspath(str(p))) for p in current_value
+        ] != [os.path.normcase(normalized)]
+        if changing and not self._confirm_target_switch_if_monitoring():
             return
         self._selection_mode = "files"
         self._selected_files = [normalized]
         self._selection_display = normalized
         self.folder.set(normalized)
+        if changing:
+            self._clear_selection_comparison_cache()
         self.status.set(f"Tanlangan fayl: {Path(normalized).name}")
         self._refresh_security_page()
 
@@ -561,20 +661,33 @@ class FIMDashboard:
         )
         if not selected_items:
             return
+        if isinstance(selected_items, str):
+            try:
+                selected_items = self.root.tk.splitlist(selected_items)
+            except Exception:
+                selected_items = (selected_items,) if selected_items else ()
         by_norm: dict[str, str] = {}
         for item in selected_items:
-            abs_item = os.path.abspath(os.path.expanduser(item))
+            if not item:
+                continue
+            abs_item = os.path.abspath(os.path.expanduser(str(item)))
             by_norm.setdefault(os.path.normcase(abs_item), abs_item)
         paths = [by_norm[key] for key in sorted(by_norm)]
         if not paths:
             return
-        if not self._confirm_target_switch_if_monitoring():
+        current_mode, current_value = self._resolve_ui_target_selection()
+        changing = current_mode != "files" or not isinstance(current_value, list) or sorted(
+            os.path.normcase(os.path.abspath(str(p))) for p in current_value
+        ) != sorted(by_norm.keys())
+        if changing and not self._confirm_target_switch_if_monitoring():
             return
         summary = self._format_files_summary(paths)
         self._selection_mode = "files"
         self._selected_files = paths
         self._selection_display = summary
         self.folder.set(summary)
+        if changing:
+            self._clear_selection_comparison_cache()
         self.status.set(f"{len(paths)} ta fayl tanlandi")
         self._refresh_security_page()
 
@@ -1942,7 +2055,10 @@ class FIMDashboard:
                     self._background_was_active = False
                     if not self._background_stop_requested and not self._background_failure_reported:
                         self._background_failure_reported = True
+                        reason = last_worker_error_line()
                         details = "Fon kuzatuvi kutilmaganda to‘xtadi. Fon qaydlarini tekshiring va etalon yaxlitligini tasdiqlang."
+                        if reason:
+                            details += f"\n\nOxirgi qayd: {reason}"
                         try:
                             self.database.add_event("ERROR", str(WORKER_LOG), details=details)
                             self._refresh_all_views()
@@ -1957,7 +2073,10 @@ class FIMDashboard:
                 ):
                     self._background_start_requested_at = None
                     self._background_failure_reported = True
+                    reason = last_worker_error_line()
                     details = "Fon kuzatuvi 10 soniya ichida ishga tushmadi. Fon qaydlarini tekshiring."
+                    if reason:
+                        details += f"\n\nOxirgi qayd: {reason}"
                     try:
                         self.database.add_event("ERROR", str(WORKER_LOG), details=details)
                         self._refresh_all_views()

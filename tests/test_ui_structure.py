@@ -76,6 +76,7 @@ class UIStructureTests(unittest.TestCase):
             "_choose_single_file",
             "_choose_multiple_files",
             "_resolve_ui_target_selection",
+            "_restore_baseline_selection_state",
             "_scan_baseline",
             "_start_monitor",
             "_stop_monitor",

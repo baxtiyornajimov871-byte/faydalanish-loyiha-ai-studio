@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat as stat_module
 import time
 from pathlib import Path
 from typing import NamedTuple
@@ -12,6 +13,7 @@ from fim_app.core.hash_engine import calculate_sha256, has_reparse_component
 class ScanError(NamedTuple):
     path: str
     error: str
+    is_security_error: bool = False
 
 
 def _is_link_or_reparse(path: Path) -> bool:
@@ -26,6 +28,42 @@ def _is_link_or_reparse(path: Path) -> bool:
         return True
     is_junction = getattr(path, "is_junction", None)
     return bool(is_junction and is_junction())
+
+
+def _describe_link_or_reparse(path: Path, *, is_dir_entry: bool | None = None) -> str | None:
+    """Symlink, katalog havolasi, junction yoki reparse-point turini aniq izohlaydi."""
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction) and is_junction():
+        return "Windows ulaniş jildi (junction) xavfsizlik sababli rad etildi"
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if has_reparse_component(path.parent):
+            return "Ota katalogda ramziy havola yoki maxsus yönaltirilgan manzil aniqlandi"
+        return None
+    if stat_module.S_ISLNK(info.st_mode) or os.path.islink(path):
+        points_to_dir = bool(is_dir_entry)
+        if is_dir_entry is None:
+            try:
+                points_to_dir = path.is_dir()
+            except OSError:
+                points_to_dir = False
+        if points_to_dir:
+            return "Ramziy katalog havolasi (directory symlink) xavfsizlik sababli rad etildi"
+        return "Ramziy fayl havolasi (symlink) xavfsizlik sababli rad etildi"
+    if getattr(info, "st_file_attributes", 0) & 0x400:
+        return "Windows maxsus yönaltirilgan nuqta (reparse-point) xavfsizlik sababli rad etildi"
+    if has_reparse_component(path):
+        return "Ota katalogda ramziy havola yoki maxsus yönaltirilgan manzil aniqlandi"
+    return None
+
+
+def _is_security_error_message(message: str) -> bool:
+    lowered = str(message or "").lower()
+    return any(
+        token in lowered
+        for token in ("havola", "junction", "ulaniş", "reparse", "yönaltirilgan", "yo‘naltirilgan", "symlink")
+    )
 
 
 def scan_directory(
@@ -116,16 +154,21 @@ def scan_directory_detailed(
         for name in sorted(dirs):
             candidate = Path(current) / name
             try:
-                if not _is_link_or_reparse(candidate):
+                reason = _describe_link_or_reparse(candidate, is_dir_entry=True)
+                if reason is not None:
+                    errors.append(ScanError(str(candidate), reason, is_security_error=True))
+                else:
                     safe_dirs.append(name)
             except OSError as exc:
-                errors.append(ScanError(str(candidate), str(exc)))
+                errors.append(ScanError(str(candidate), str(exc), is_security_error=_is_security_error_message(str(exc))))
         dirs[:] = safe_dirs
 
         for name in sorted(names):
             path = Path(current) / name
             try:
-                if _is_link_or_reparse(path):
+                reason = _describe_link_or_reparse(path, is_dir_entry=False)
+                if reason is not None:
+                    errors.append(ScanError(str(path), reason, is_security_error=True))
                     continue
                 if path.is_file():
                     digest = _stable_sha256(path, chunk_size=chunk_size)
@@ -133,7 +176,7 @@ def scan_directory_detailed(
                     # qayta yechib, boshqa fayl yo'lini baseline'ga yozib qo'ymaslik uchun.
                     results[os.path.abspath(os.fspath(path))] = digest
             except OSError as exc:
-                errors.append(ScanError(str(path), str(exc)))
+                errors.append(ScanError(str(path), str(exc), is_security_error=_is_security_error_message(str(exc))))
     return results, errors
 
 
@@ -176,12 +219,10 @@ def scan_files_detailed(
         if norm_raw in seen_norms:
             continue
         try:
-            if has_reparse_component(candidate) or _is_link_or_reparse(candidate):
+            reason = _describe_link_or_reparse(candidate)
+            if reason is not None:
                 seen_norms.add(norm_raw)
-                errors.append(ScanError(
-                    str(candidate),
-                    "Ramziy havola yoki Windows maxsus yönaltirilgan manzil rad etildi",
-                ))
+                errors.append(ScanError(str(candidate), reason, is_security_error=True))
                 continue
             resolved = candidate.resolve(strict=False)
             norm_resolved = os.path.normcase(str(resolved))
@@ -199,7 +240,7 @@ def scan_files_detailed(
             results[os.path.abspath(os.fspath(resolved))] = digest
         except OSError as exc:
             seen_norms.add(norm_raw)
-            errors.append(ScanError(str(candidate), str(exc)))
+            errors.append(ScanError(str(candidate), str(exc), is_security_error=_is_security_error_message(str(exc))))
 
     return results, errors
 
@@ -243,7 +284,7 @@ def verify_integrity_against_baseline(
 
     if scope_type == "folder" and scope_value:
         scanned_by_norm: dict[str, tuple[str, str]] = {}
-        error_by_norm: dict[str, tuple[str, str]] = {}
+        error_by_norm: dict[str, tuple[str, str, bool]] = {}
         root_error: str | None = None
         root_missing = False
         try:
@@ -251,7 +292,11 @@ def verify_integrity_against_baseline(
             for path_str, digest in current_hashes.items():
                 scanned_by_norm[os.path.normcase(os.path.abspath(path_str))] = (path_str, digest)
             for err in scan_errors:
-                error_by_norm[os.path.normcase(os.path.abspath(err.path))] = (err.path, err.error)
+                error_by_norm[os.path.normcase(os.path.abspath(err.path))] = (
+                    err.path,
+                    err.error,
+                    bool(getattr(err, "is_security_error", False)),
+                )
         except FileNotFoundError:
             root_missing = True
         except OSError as exc:
@@ -292,10 +337,11 @@ def verify_integrity_against_baseline(
                         expected, actual, size, updated_at, "SHA-256 xesh etalon bilan mos emas",
                     ))
             elif norm in error_by_norm:
-                _p, err_msg = error_by_norm[norm]
+                _p, err_msg, err_sec = error_by_norm[norm]
                 findings.append(IntegrityFinding(
                     path_str, name, STATUS_UNREADABLE, "changed",
                     expected, None, size, updated_at, err_msg,
+                    is_security_error=err_sec,
                 ))
             else:
                 target = Path(path_str)
@@ -353,14 +399,15 @@ def verify_integrity_against_baseline(
             ))
 
         for norm in sorted(error_by_norm.keys() - handled_norms):
-            err_path, err_msg = error_by_norm[norm]
+            err_path, err_msg, err_sec = error_by_norm[norm]
             err_target = Path(err_path)
-            if err_target.is_dir():
+            if not err_sec and err_target.is_dir():
                 continue
             err_name = err_target.name or err_path
             findings.append(IntegrityFinding(
                 err_path, err_name, STATUS_UNREADABLE, "changed",
                 None, None, 0, "—", err_msg,
+                is_security_error=err_sec,
             ))
         return findings
 
