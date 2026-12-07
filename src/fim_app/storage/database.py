@@ -170,6 +170,11 @@ class Database:
         return None
 
     @staticmethod
+    def _path_key(path: str | Path) -> str:
+        """Windows yo‘llarini registrga sezgir bo‘lmagan tarzda solishtirish kaliti."""
+        return os.path.normcase(os.path.normpath(os.path.abspath(os.path.expanduser(os.fspath(path)))))
+
+    @staticmethod
     def _normalize_root(directory: str | Path) -> str:
         raw_root = Path(os.path.abspath(os.path.expanduser(os.fspath(directory))))
         if has_reparse_component(raw_root):
@@ -177,7 +182,8 @@ class Database:
         root = raw_root.resolve(strict=False)
         if not root.is_dir():
             raise ValueError("Etalonning asosiy jildi mavjud jild bölişi kerak")
-        return os.path.normcase(str(root))
+        # Metadata/HMAC uchun yo‘lning asl harflar registrini saqlaymiz.
+        return str(root)
 
     @staticmethod
     def _normalize_targets(targets: Iterable[str | Path]) -> list[str]:
@@ -192,7 +198,7 @@ class Database:
             if resolved.exists() and resolved.is_dir():
                 raise ValueError(f"Tanlangan manzil fayl emas, jild: {resolved}")
             canonical = str(resolved)
-            norm = os.path.normcase(canonical)
+            norm = Database._path_key(canonical)
             by_norm.setdefault(norm, canonical)
         if not by_norm:
             raise ValueError("Etalon uçun kamida bitta fayl tanlanişi kerak")
@@ -205,12 +211,12 @@ class Database:
         targets: Iterable[str] | None = None,
     ) -> str:
         if targets is not None:
-            target_map = {os.path.normcase(str(item)): str(item) for item in targets}
+            target_map = {Database._path_key(str(item)): str(item) for item in targets}
             raw_candidate = Path(os.path.abspath(os.path.expanduser(os.fspath(path))))
             if has_reparse_component(raw_candidate):
                 raise ValueError(f"Etalon fayli ramziy havola yoki maxsus yönaltirilgan manzil içida joylaşgan: {raw_candidate}")
             resolved_candidate = str(raw_candidate.resolve(strict=False))
-            matched = target_map.get(os.path.normcase(resolved_candidate)) or target_map.get(os.path.normcase(str(raw_candidate)))
+            matched = target_map.get(Database._path_key(resolved_candidate)) or target_map.get(Database._path_key(raw_candidate))
             if matched is None:
                 raise ValueError(f"Etalon fayli tanlangan fayllar röyxatida emas: {raw_candidate}")
             return matched
@@ -222,11 +228,11 @@ class Database:
         if has_reparse_component(candidate):
             raise ValueError(f"Etalon fayli ramziy havola yoki maxsus yönaltirilgan manzil içida joylaşgan: {candidate}")
         try:
-            common = os.path.normcase(os.path.commonpath((str(normalized_root), str(candidate))))
+            common = Database._path_key(os.path.commonpath((str(normalized_root), str(candidate))))
         except ValueError as exc:
             raise ValueError("Etalon fayli asosiy jilddan taşqarida") from exc
-        norm_root = os.path.normcase(str(normalized_root))
-        norm_candidate = os.path.normcase(str(candidate))
+        norm_root = Database._path_key(normalized_root)
+        norm_candidate = Database._path_key(candidate)
         if common != norm_root or norm_candidate == norm_root:
             raise ValueError(f"Etalon fayli asosiy jild içida bölişi kerak: {candidate}")
         return str(candidate)
@@ -239,11 +245,11 @@ class Database:
         ).fetchone()
         if row is not None or os.name != "nt":
             return row
-        target_norm = os.path.normcase(os.path.abspath(os.path.expanduser(path)))
+        target_norm = Database._path_key(path)
         for candidate in connection.execute(
             "SELECT path, sha256, size, mtime_ns, updated_at FROM baseline"
         ):
-            stored_norm = os.path.normcase(os.path.abspath(os.path.expanduser(str(candidate["path"]))))
+            stored_norm = Database._path_key(str(candidate["path"]))
             if stored_norm == target_norm:
                 return candidate
         return None
@@ -254,7 +260,7 @@ class Database:
                 if self._baseline_targets(connection) is not None:
                     return False
                 stored = self._baseline_root(connection)
-                return bool(stored) and stored == self._normalize_root(directory)
+                return bool(stored) and self._path_key(stored) == self._path_key(self._normalize_root(directory))
         except (OSError, sqlite3.Error, ValueError):
             return False
 
@@ -267,8 +273,8 @@ class Database:
                 stored = self._baseline_targets(connection)
                 if stored is None:
                     return False
-                return [os.path.normcase(item) for item in stored] == [
-                    os.path.normcase(item) for item in normalized
+                return [self._path_key(item) for item in stored] == [
+                    self._path_key(item) for item in normalized
                 ]
         except (OSError, sqlite3.Error, ValueError):
             return False
