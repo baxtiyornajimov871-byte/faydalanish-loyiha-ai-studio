@@ -67,7 +67,13 @@ def build_reports_page(app, parent: tk.Frame) -> None:
     wrap = tk.Frame(tbl_inner, bg=Palette.PANEL)
     wrap.pack(fill="both", expand=True)
     cols = ("event_type", "risk", "count", "latest")
-    app.reports_table = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse", height=8)
+    report_style = ttk.Style()
+    report_style.configure("Reports.Treeview", background=Palette.CARD, fieldbackground=Palette.CARD, foreground=Palette.TEXT, rowheight=29)
+    report_style.configure("Reports.Treeview.Heading", background=Palette.PANEL_ALT, foreground=Palette.TEXT, font=("Segoe UI Semibold", 9), padding=(8, 7))
+    app.reports_table = ttk.Treeview(wrap, columns=cols, show="headings", selectmode="browse", height=8, style="Reports.Treeview")
+    app.reports_table.tag_configure("row_even", background=Palette.CARD, foreground=Palette.TEXT)
+    app.reports_table.tag_configure("row_odd", background=Palette.PANEL_ALT, foreground=Palette.TEXT)
+    app.reports_table.tag_configure("row_empty", foreground=Palette.MUTED)
     for col, title, width in (
         ("event_type", "HODISA TURI", 210),
         ("risk", "XAVF DARAJASI", 105),
@@ -132,7 +138,7 @@ def build_settings_page(app, parent: tk.Frame) -> None:
     ]
     for label_text, var, choices in fields:
         row = tk.Frame(left, bg=Palette.PANEL)
-        row.pack(fill="x", pady=5)
+        row.pack(fill="x", pady=7)
         tk.Label(row, text=label_text, bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(anchor="w", pady=(0, 3))
         combo = ttk.Combobox(row, textvariable=var, values=choices)
         combo.pack(fill="x")
@@ -175,26 +181,24 @@ def build_settings_page(app, parent: tk.Frame) -> None:
 
     paths_frame = tk.Frame(right, bg=Palette.PANEL)
     paths_frame.pack(fill="both", expand=True)
+    paths_frame.grid_columnconfigure(0, weight=1, uniform="settings_paths")
+    paths_frame.grid_columnconfigure(1, weight=1, uniform="settings_paths")
     app.settings_path_labels = {}
-    for key, title in (
+    for index, (key, title) in enumerate((
         ("app_data", "Asosiy ma’lumotlar jildi"),
         ("database", "SQLite ma’lumotlar bazasi"),
         ("key_path", "DPAPI / HMAC kalit fayli"),
         ("backups", "Zaxira ombori"),
         ("prefs", "Sozlamalar fayli"),
         ("worker_log", "Fon kuzatuvi jurnali"),
-    ):
+    )):
+        row_index, column_index = divmod(index, 2)
         card = tk.Frame(paths_frame, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
-        card.pack(fill="x", pady=3)
-        tk.Label(card, text=title, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(
-            anchor="w", padx=10, pady=(5, 1)
-        )
-        lbl = tk.Label(card, text="—", bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8), wraplength=360, justify="left")
-        lbl.pack(anchor="w", fill="x", padx=10, pady=(0, 5))
-        card.bind(
-            "<Configure>",
-            lambda e, target_lbl=lbl: target_lbl.configure(wraplength=max(220, e.width - 20)),
-        )
+        card.grid(row=row_index, column=column_index, sticky="nsew", padx=(0, 5) if column_index == 0 else (5, 0), pady=4)
+        tk.Label(card, text=title, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(anchor="w", padx=12, pady=(7, 3))
+        lbl = tk.Label(card, text="—", bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8.5), wraplength=300, justify="left", anchor="w")
+        lbl.pack(anchor="w", fill="x", padx=12, pady=(0, 8))
+        card.bind("<Configure>", lambda e, target_lbl=lbl: target_lbl.configure(wraplength=max(150, e.width - 24)))
         app.settings_path_labels[key] = lbl
 
 
@@ -226,9 +230,9 @@ def build_about_page(app, parent: tk.Frame) -> None:
         ("Ma’lumotlar bazasi", "SQLite (WAL rejimi)"),
     ):
         row = tk.Frame(info, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
-        row.pack(fill="x", pady=3)
-        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=5)
-        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=10, pady=5)
+        row.pack(fill="x", pady=6)
+        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=12, pady=6)
+        tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=12, pady=6)
 
     sys_outer, sys_card = create_card_panel(top, padding_x=14, padding_y=12)
     sys_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
@@ -250,13 +254,13 @@ def build_about_page(app, parent: tk.Frame) -> None:
         ("Eski FIM manzili", str(legacy_data_home())),
     ):
         row = tk.Frame(sys_card, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
-        row.pack(fill="x", pady=3)
-        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=10, pady=5)
+        row.pack(fill="x", pady=6)
+        tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=12, pady=6)
         val_lbl = tk.Label(
             row, text=v, bg=Palette.CARD, fg=Palette.TEXT,
-            font=("Consolas", 8), justify="right", anchor="e", wraplength=260,
+            font=("Consolas", 8.5), justify="right", anchor="e", wraplength=260,
         )
-        val_lbl.pack(side="right", fill="x", expand=True, padx=10, pady=5)
+        val_lbl.pack(side="right", fill="x", expand=True, padx=12, pady=6)
         row.bind(
             "<Configure>",
             lambda e, target_lbl=val_lbl: target_lbl.configure(wraplength=max(140, e.width - 175)),
