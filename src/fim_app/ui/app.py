@@ -135,6 +135,15 @@ class FIMDashboard:
 
         configure_styles(self.root)
         self._build_layout()
+
+        # Hodisalar jadvalining asosiy ustunlarini to‘liq ko‘rinadigan qilib sozlash.
+        # Jadval sahifa builderi tomonidan yaratiladi; shu sababli sozlash undan keyin bajariladi.
+        self.table.column("time", width=270, minwidth=250, stretch=False)
+        self.table.column("type", width=360, minwidth=340, stretch=False)
+        self.table.column("risk", width=130, minwidth=120, stretch=False)
+        self.table.column("path", width=360, minwidth=240, stretch=True)
+        self.table.column("hash", width=300, minwidth=160, stretch=True)
+
         self._bind_shortcuts()
         self._restore_baseline_selection_state()
         self._refresh_all_views()
