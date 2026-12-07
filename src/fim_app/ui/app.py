@@ -181,70 +181,134 @@ class FIMDashboard:
 
     def _build_layout(self) -> None:
         shell = tk.Frame(self.root, bg=self.BG)
-        shell.pack(fill="both", expand=True, padx=14, pady=12)
+        shell.pack(fill="both", expand=True, padx=18, pady=14)
 
-        # Top header bar
+        # Premium header: brand chapda, yordam va muhit ko'rsatkichlari o'ngda.
         header = tk.Frame(shell, bg=self.BG)
-        header.pack(fill="x", pady=(0, 10))
+        header.pack(fill="x", pady=(0, 12))
         brand = tk.Frame(header, bg=self.BG)
-        brand.pack(side="left", fill="y")
-        mark = tk.Frame(brand, bg="#123b38", width=40, height=40)
-        mark.pack(side="left", padx=(0, 10))
-        mark.pack_propagate(False)
-        tk.Label(mark, text="I", bg="#123b38", fg=self.ACCENT, font=("Segoe UI Semibold", 20)).pack(expand=True)
+        brand.pack(side="left", anchor="center")
+
+        logo = tk.Canvas(
+            brand,
+            width=34,
+            height=34,
+            bg=self.BG,
+            highlightthickness=0,
+            bd=0,
+        )
+        logo.pack(side="left", padx=(0, 10))
+        logo.create_polygon(
+            5, 0, 29, 0, 34, 5, 34, 29, 29, 34, 5, 34, 0, 29, 0, 5,
+            smooth=True,
+            splinesteps=24,
+            fill="#0f2e2c",
+            outline="#2dd4bf",
+            width=1,
+        )
+        logo.create_text(
+            17, 17, text="I", fill="#ffffff",
+            font=("Segoe UI Semibold", 19),
+        )
+
         name_block = tk.Frame(brand, bg=self.BG)
         name_block.pack(side="left", anchor="w")
         tk.Label(
-            name_block, text="INTEGRIX  ·  FAYL YAXLITLIGI NAZORATI", bg=self.BG, fg=self.TEXT,
+            name_block,
+            text="INTEGREX",
+            bg=self.BG,
+            fg=self.TEXT,
             font=("Segoe UI Semibold", 15),
         ).pack(anchor="w")
         tk.Label(
-            name_block, text=f"SHA-256 · HMAC-SHA256 · Windows DPAPI · v{APP_VERSION}",
-            bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8),
+            name_block,
+            text="MAHALLIY HIMOYA",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=("Segoe UI", 8),
         ).pack(anchor="w", pady=(1, 0))
 
         top_right = tk.Frame(header, bg=self.BG)
         top_right.pack(side="right", anchor="center")
         env_text = "●  WINDOWS MUHITI" if os.name == "nt" else "●  ISH MUHITI"
-        tk.Label(top_right, text=env_text, bg=self.BG, fg=self.ACCENT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=(10, 0))
         tk.Label(
-            top_right, text="MAHALLIY HIMOYA", bg=self.PANEL_ALT, fg=self.MUTED,
-            padx=10, pady=5, font=("Segoe UI Semibold", 8),
-        ).pack(side="right")
+            top_right,
+            text=env_text,
+            bg=self.BG,
+            fg=self.ACCENT,
+            font=("Segoe UI Semibold", 8),
+        ).pack(side="left", padx=(0, 14))
 
         help_area = tk.Frame(top_right, bg=self.BG)
-        help_area.pack(side="right", padx=(0, 8))
+        help_area.pack(side="left")
         help_circle = tk.Canvas(
-            help_area, width=34, height=34, bg=self.BG,
-            highlightthickness=0, cursor="hand2", takefocus=True,
+            help_area,
+            width=30,
+            height=30,
+            bg=self.BG,
+            highlightthickness=0,
+            cursor="hand2",
+            takefocus=True,
         )
         help_circle.pack(side="left")
-        help_shape = help_circle.create_oval(2, 2, 32, 32, fill=self.PANEL_ALT, outline=self.BORDER, width=1)
-        help_circle.create_text(17, 16, text="?", fill=self.ACCENT, font=("Segoe UI Semibold", 14))
+        help_shape = help_circle.create_oval(
+            2, 2, 28, 28,
+            fill=self.PANEL_ALT,
+            outline=self.BORDER,
+            width=1,
+        )
+        help_circle.create_text(
+            15, 15, text="?", fill=self.ACCENT,
+            font=("Segoe UI Semibold", 12),
+        )
         help_circle.bind("<Button-1>", lambda _event: self._show_help())
         help_circle.bind("<Return>", lambda _event: self._show_help())
         help_circle.bind("<space>", lambda _event: self._show_help())
-        help_circle.bind("<Enter>", lambda _event: help_circle.itemconfigure(help_shape, fill="#1d344b"))
-        help_circle.bind("<Leave>", lambda _event: help_circle.itemconfigure(help_shape, fill=self.PANEL_ALT))
-        tk.Label(help_area, text="Yordam · F1", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8)).pack(side="left", padx=(4, 0))
+        help_circle.bind(
+            "<Enter>",
+            lambda _event: help_circle.itemconfigure(help_shape, fill="#20334c"),
+        )
+        help_circle.bind(
+            "<Leave>",
+            lambda _event: help_circle.itemconfigure(help_shape, fill=self.PANEL_ALT),
+        )
+        tk.Label(
+            help_area,
+            text="Yordam · F1",
+            bg=self.BG,
+            fg=self.MUTED,
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=(5, 0))
 
-        # Main split: adaptive sidebar + responsive screen container
+        # Main split: bitta sidebar va mavjud to'qqiz sahifali kontent konteyneri.
         workspace = tk.Frame(
-            shell, bg=self.BG, highlightbackground=self.BORDER, highlightthickness=1,
+            shell,
+            bg=self.BG,
+            highlightbackground=self.BORDER,
+            highlightthickness=1,
         )
         workspace.pack(fill="both", expand=True)
-        workspace.grid_columnconfigure(0, weight=0, minsize=222)
+        workspace.grid_columnconfigure(0, weight=0, minsize=236)
         workspace.grid_columnconfigure(1, weight=1)
         workspace.grid_rowconfigure(0, weight=1)
 
-        sidebar = tk.Frame(workspace, bg=Palette.SIDEBAR, width=222)
+        sidebar = tk.Frame(workspace, bg=Palette.SIDEBAR, width=236)
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
         sidebar.grid_rowconfigure(0, weight=1)
         sidebar.grid_columnconfigure(0, weight=1)
 
-        nav_canvas = tk.Canvas(sidebar, bg=Palette.SIDEBAR, highlightthickness=0, bd=0)
-        nav_scroll = ttk.Scrollbar(sidebar, orient="vertical", command=nav_canvas.yview)
+        nav_canvas = tk.Canvas(
+            sidebar,
+            bg=Palette.SIDEBAR,
+            highlightthickness=0,
+            bd=0,
+        )
+        nav_scroll = ttk.Scrollbar(
+            sidebar,
+            orient="vertical",
+            command=nav_canvas.yview,
+        )
         nav_canvas.configure(yscrollcommand=nav_scroll.set)
         nav_canvas.grid(row=0, column=0, sticky="nsew")
         nav_scroll.grid(row=0, column=1, sticky="ns")
@@ -268,61 +332,101 @@ class FIMDashboard:
         nav_inner.bind("<Configure>", _sync_nav)
         register_scrollable_canvas(nav_canvas, nav_inner)
 
-        tk.Frame(workspace, bg=self.BORDER, width=1).grid(row=0, column=0, sticky="nse")
+        tk.Frame(workspace, bg=self.BORDER, width=1).grid(
+            row=0, column=0, sticky="nse",
+        )
 
         nav_pad = tk.Frame(nav_inner, bg=Palette.SIDEBAR)
         nav_pad.pack(fill="both", expand=True, padx=8, pady=10)
 
         tk.Label(
-            nav_pad, text="INTEGRIX NAVIGATSIYASI", bg=Palette.SIDEBAR, fg=Palette.DIM,
+            nav_pad,
+            text="INTEGREX NAVIGATSIYASI",
+            bg=Palette.SIDEBAR,
+            fg=Palette.DIM,
             font=("Segoe UI Semibold", 8),
-        ).pack(anchor="w", padx=8, pady=(2, 6))
+        ).pack(anchor="w", padx=8, pady=(2, 7))
 
         current_group = None
         for index, (key, group, icon, label) in enumerate(NAV_ITEMS, start=1):
             if group != current_group:
                 current_group = group
                 tk.Label(
-                    nav_pad, text=group, bg=Palette.SIDEBAR, fg=Palette.DIM,
+                    nav_pad,
+                    text=group,
+                    bg=Palette.SIDEBAR,
+                    fg=Palette.DIM,
                     font=("Segoe UI Semibold", 8),
                 ).pack(anchor="w", padx=8, pady=(8, 3))
+
             btn_row = tk.Frame(nav_pad, bg=Palette.SIDEBAR, cursor="hand2")
-            btn_row.pack(fill="x", pady=1)
-            bar = tk.Frame(btn_row, bg=Palette.SIDEBAR, width=3)
+            btn_row.pack(fill="x", pady=2)
+            bar = tk.Frame(btn_row, bg=Palette.SIDEBAR, width=4)
             bar.pack(side="left", fill="y")
             ico_lbl = tk.Label(
-                btn_row, text=icon, bg=Palette.SIDEBAR, fg=self.MUTED,
-                width=2, font=("Segoe UI", 10),
+                btn_row,
+                text=icon,
+                bg=Palette.SIDEBAR,
+                fg=self.MUTED,
+                width=2,
+                font=("Segoe UI", 10),
             )
-            ico_lbl.pack(side="left", padx=(6, 4), pady=7)
+            ico_lbl.pack(side="left", padx=(7, 5), pady=9)
             txt_lbl = tk.Label(
-                btn_row, text=f"{index}. {label}", bg=Palette.SIDEBAR, fg=self.TEXT,
-                font=("Segoe UI Semibold", 9), anchor="w",
+                btn_row,
+                text=f"{index}. {label}",
+                bg=Palette.SIDEBAR,
+                fg=Palette.MUTED,
+                font=("Segoe UI Semibold", 9),
+                anchor="w",
             )
-            txt_lbl.pack(side="left", fill="x", expand=True, pady=7, padx=(0, 6))
+            txt_lbl.pack(
+                side="left", fill="x", expand=True,
+                pady=9, padx=(0, 7),
+            )
             for widget in (btn_row, bar, ico_lbl, txt_lbl):
-                widget.bind("<Button-1>", lambda _e, target=key: self.show_screen(target))
-                widget.bind("<Enter>", lambda _e, target=key: self._on_nav_hover(target, True))
-                widget.bind("<Leave>", lambda _e, target=key: self._on_nav_hover(target, False))
+                widget.bind(
+                    "<Button-1>",
+                    lambda _event, target=key: self.show_screen(target),
+                )
+                widget.bind(
+                    "<Enter>",
+                    lambda _event, target=key: self._on_nav_hover(target, True),
+                )
+                widget.bind(
+                    "<Leave>",
+                    lambda _event, target=key: self._on_nav_hover(target, False),
+                )
             self._nav_buttons[key] = (btn_row, bar, ico_lbl, txt_lbl)
 
         side_info = tk.Frame(
-            nav_pad, bg=Palette.PANEL, highlightbackground=self.BORDER, highlightthickness=1,
+            nav_pad,
+            bg=Palette.PANEL,
+            highlightbackground=self.BORDER,
+            highlightthickness=1,
         )
         side_info.pack(side="bottom", fill="x", pady=(10, 0))
         tk.Label(
-            side_info, text="Tezkor o‘tish: Alt+1..9", bg=Palette.PANEL, fg=self.ACCENT,
+            side_info,
+            text="Tezkor o‘tish: Alt+1..9",
+            bg=Palette.PANEL,
+            fg=self.ACCENT,
             font=("Segoe UI Semibold", 8),
-        ).pack(anchor="w", padx=8, pady=(6, 2))
+        ).pack(anchor="w", padx=9, pady=(7, 3))
         tk.Label(
             side_info,
-            text=f"Saqlash jildi:\n{self.database.database_path.parent}",
-            bg=Palette.PANEL, fg=self.MUTED, font=("Segoe UI", 8),
-            justify="left", wraplength=184,
-        ).pack(anchor="w", padx=8, pady=(0, 6))
+            text=f"Saqlash jildi:\\n{self.database.database_path.parent}",
+            bg=Palette.PANEL,
+            fg=self.MUTED,
+            font=("Segoe UI", 8),
+            justify="left",
+            wraplength=194,
+        ).pack(anchor="w", padx=9, pady=(0, 7))
 
         self.page_container = tk.Frame(workspace, bg=self.BG)
-        self.page_container.grid(row=0, column=1, sticky="nsew", padx=14, pady=12)
+        self.page_container.grid(
+            row=0, column=1, sticky="nsew", padx=18, pady=16,
+        )
         self.page_container.grid_rowconfigure(0, weight=1)
         self.page_container.grid_columnconfigure(0, weight=1)
 
@@ -343,23 +447,44 @@ class FIMDashboard:
             builders[key](self, frame)
             self.screens[key] = frame
 
-        # Bottom status strip
+        # Ixcham status footer; ajratuvchi chiziq holat satridan alohida.
+        tk.Frame(shell, bg=self.BORDER, height=1).pack(
+            fill="x", pady=(8, 0),
+        )
         footer = tk.Frame(shell, bg=self.BG)
-        footer.pack(fill="x", pady=(8, 0))
-        self.status_dot = tk.Label(footer, text="●", bg=self.BG, fg=self.ACCENT, font=("Segoe UI", 9))
+        footer.pack(fill="x", pady=(6, 0))
+        self.status_dot = tk.Label(
+            footer,
+            text="●",
+            bg=self.BG,
+            fg=self.ACCENT,
+            font=("Segoe UI", 9),
+        )
         self.status_dot.pack(side="left", padx=(1, 6))
         status_lbl = tk.Label(
-            footer, textvariable=self.status, bg=self.BG, fg=self.MUTED,
-            font=("Segoe UI", 9), anchor="w",
+            footer,
+            textvariable=self.status,
+            bg=self.BG,
+            fg=self.MUTED,
+            font=("Segoe UI", 9),
+            anchor="w",
         )
         status_lbl.pack(side="left", fill="x", expand=True)
         self.background_status_label = tk.Label(
-            footer, textvariable=self.background_status, bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8),
+            footer,
+            textvariable=self.background_status,
+            bg=self.BG,
+            fg=self.MUTED,
+            font=("Segoe UI", 8),
+            anchor="e",
         )
         self.background_status_label.pack(side="left", padx=(12, 12))
         tk.Label(
-            footer, text=f"INTEGRIX · v{APP_VERSION}",
-            bg=self.BG, fg=Palette.DIM, font=("Segoe UI Semibold", 8),
+            footer,
+            text=f"INTEGREX · v{APP_VERSION}",
+            bg=self.BG,
+            fg=Palette.DIM,
+            font=("Segoe UI Semibold", 8),
         ).pack(side="right")
 
     def _bind_shortcuts(self) -> None:
@@ -389,9 +514,9 @@ class FIMDashboard:
         if target == self._current_screen:
             return
         btn_row, bar, ico_lbl, txt_lbl = self._nav_buttons[target]
-        bg = "#162439" if entering else Palette.SIDEBAR
-        for w in (btn_row, bar, ico_lbl, txt_lbl):
-            w.configure(bg=bg)
+        bg = "#132036" if entering else Palette.SIDEBAR
+        for widget in (btn_row, bar, ico_lbl, txt_lbl):
+            widget.configure(bg=bg)
 
     def show_screen(self, screen_key: str) -> None:
         if screen_key not in self.screens:
@@ -400,12 +525,12 @@ class FIMDashboard:
         self.screens[screen_key].tkraise()
         for key, (btn_row, bar, ico_lbl, txt_lbl) in self._nav_buttons.items():
             active = key == screen_key
-            bg = "#1d314d" if active else Palette.SIDEBAR
-            fg = "#ffffff" if active else self.TEXT
-            ico_fg = self.ACCENT if active else self.MUTED
+            bg = "#172740" if active else Palette.SIDEBAR
+            fg = "#ffffff" if active else Palette.MUTED
+            ico_fg = self.ACCENT if active else Palette.MUTED
             bar_bg = self.ACCENT if active else Palette.SIDEBAR
             btn_row.configure(bg=bg)
-            bar.configure(bg=bar_bg)
+            bar.configure(bg=bar_bg, width=4)
             ico_lbl.configure(bg=bg, fg=ico_fg)
             txt_lbl.configure(bg=bg, fg=fg)
 
