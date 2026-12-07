@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import getpass
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import socket
 import subprocess
@@ -117,17 +118,75 @@ def _read_worker_pid() -> int | None:
     return pid if pid > 0 else None
 
 
+class _ACLRotatingFileHandler(RotatingFileHandler):
+    """Keep the active worker log and rotated backups under the application ACL."""
+
+    def doRollover(self) -> None:
+        for index in range(1, self.backupCount + 1):
+            _validate_control_path(Path(f"{WORKER_LOG}.{index}"))
+        super().doRollover()
+        for candidate in (WORKER_LOG, *(Path(f"{WORKER_LOG}.{i}") for i in range(1, self.backupCount + 1))):
+            if candidate.exists():
+                _validate_control_path(candidate)
+                _restrict_acl(candidate)
+
+
 def _worker_logger() -> logging.Logger:
+    _validate_control_path(APP_DATA_DIR)
     APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    _validate_control_path(APP_DATA_DIR)
     _validate_control_path(WORKER_LOG)
     logger = logging.getLogger("fim.worker")
-    if not logger.handlers:
-        handler = logging.FileHandler(WORKER_LOG, encoding="utf-8")
+    handler = next((item for item in logger.handlers
+                    if isinstance(item, _ACLRotatingFileHandler)
+                    and os.path.normcase(item.baseFilename) == os.path.normcase(str(WORKER_LOG.resolve()))), None)
+    # The fim.worker logger is dedicated to this file; discard stale/duplicate handlers.
+    for item in list(logger.handlers):
+        if item is not handler:
+            logger.removeHandler(item)
+            try:
+                item.close()
+            except OSError:
+                pass
+    if handler is None:
+        handler = _ACLRotatingFileHandler(WORKER_LOG, maxBytes=2 * 1024 * 1024,
+                                          backupCount=3, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
         logger.addHandler(handler)
+    try:
         _restrict_acl(WORKER_LOG)
-        logger.setLevel(logging.INFO)
+    except Exception:
+        logger.removeHandler(handler)
+        handler.close()
+        raise
+    logger.setLevel(logging.INFO)
     return logger
+
+
+def _read_tail_lines(path: Path, max_bytes: int = 262144) -> list[str]:
+    """Read a bounded UTF-8 tail without loading a large log into memory."""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes musbat bo‘lishi kerak")
+    with path.open("rb") as stream:
+        stream.seek(0, os.SEEK_END)
+        size = stream.tell()
+        start = max(0, size - max_bytes)
+        stream.seek(start)
+        chunk = stream.read(max_bytes)
+        if start > 0:
+            stream.seek(start - 1)
+            previous_byte = stream.read(1)
+        else:
+            previous_byte = b""
+    raw_lines = chunk.splitlines()
+    if start > 0:
+        if previous_byte not in (b"\n", b"\r"):
+            if b"\n" not in chunk and b"\r" not in chunk:
+                return []
+            raw_lines = raw_lines[1:]
+        elif previous_byte == b"\r" and chunk.startswith(b"\n"):
+            raw_lines = chunk[1:].splitlines()
+    return [line.decode("utf-8", errors="replace") for line in raw_lines]
 
 
 def last_worker_error_line() -> str | None:
@@ -135,7 +194,7 @@ def last_worker_error_line() -> str | None:
     try:
         if not WORKER_LOG.is_file() or has_reparse_component(WORKER_LOG):
             return None
-        lines = WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _read_tail_lines(WORKER_LOG)
     except OSError:
         return None
     for line in reversed(lines):
