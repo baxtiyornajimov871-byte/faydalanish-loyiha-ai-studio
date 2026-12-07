@@ -196,7 +196,7 @@ def build_settings_page(app, parent: tk.Frame) -> None:
         card = tk.Frame(paths_frame, bg=Palette.CARD, highlightbackground=Palette.BORDER, highlightthickness=1)
         card.grid(row=row_index, column=column_index, sticky="nsew", padx=(0, 5) if column_index == 0 else (5, 0), pady=4)
         tk.Label(card, text=title, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI Semibold", 8)).pack(anchor="w", padx=12, pady=(7, 3))
-        lbl = tk.Label(card, text="—", bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 8.5), wraplength=300, justify="left", anchor="w")
+        lbl = tk.Label(card, text="—", bg=Palette.CARD, fg=Palette.TEXT, font=("Consolas", 9), wraplength=300, justify="left", anchor="w")
         lbl.pack(anchor="w", fill="x", padx=12, pady=(0, 8))
         card.bind("<Configure>", lambda e, target_lbl=lbl: target_lbl.configure(wraplength=max(150, e.width - 24)))
         app.settings_path_labels[key] = lbl
@@ -258,7 +258,7 @@ def build_about_page(app, parent: tk.Frame) -> None:
         tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=12, pady=6)
         val_lbl = tk.Label(
             row, text=v, bg=Palette.CARD, fg=Palette.TEXT,
-            font=("Consolas", 8.5), justify="right", anchor="e", wraplength=260,
+            font=("Consolas", 9), justify="right", anchor="e", wraplength=260,
         )
         val_lbl.pack(side="right", fill="x", expand=True, padx=12, pady=6)
         row.bind(

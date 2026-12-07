@@ -73,7 +73,7 @@ def build_security_page(app, parent: tk.Frame) -> None:
         wrap, height=11, wrap="word", bg=Palette.CARD, fg=Palette.TEXT,
         insertbackground=Palette.TEXT, selectbackground="#24476a",
         selectforeground="#ffffff", relief="flat",
-        font=("Consolas", 9.5), padx=12, pady=10,
+        font=("Consolas", 9), padx=12, pady=10,
         spacing1=3, spacing3=3,
     )
     scroll = ttk.Scrollbar(wrap, orient="vertical", command=app.security_diag_text.yview)

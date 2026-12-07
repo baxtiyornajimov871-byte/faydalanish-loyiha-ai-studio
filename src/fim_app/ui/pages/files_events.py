@@ -218,7 +218,7 @@ def build_events_page(app, parent: tk.Frame) -> None:
         text="—",
         bg=Palette.CARD,
         fg=Palette.TEXT,
-        font=("Consolas", 9.5),
+        font=("Consolas", 9),
         justify="left",
         anchor="w",
         wraplength=760,

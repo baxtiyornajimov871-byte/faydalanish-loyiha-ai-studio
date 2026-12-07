@@ -361,7 +361,7 @@ def build_monitor_page(app, parent: tk.Frame) -> None:
         insertbackground=Palette.TEXT,
         selectbackground="#1e3a5f",
         relief="flat",
-        font=("Consolas", 9.5),
+        font=("Consolas", 9),
         padx=12,
         pady=10,
     )
