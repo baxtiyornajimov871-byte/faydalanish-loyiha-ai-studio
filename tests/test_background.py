@@ -251,3 +251,37 @@ def test_start_and_stop_background_worker_lifecycle_and_flags(tmp_path: Path, mo
     assert ok_stop_active is True
     assert stop_file.read_text(encoding="ascii") == "stop"
 
+
+
+
+def test_dashboard_close_requests_stop_for_active_background_worker(monkeypatch) -> None:
+    from fim_app.ui.app import FIMDashboard
+
+    class FakeRoot:
+        def __init__(self):
+            self.destroyed = False
+        def after_cancel(self, _after_id):
+            pass
+        def destroy(self):
+            self.destroyed = True
+
+    dashboard = FIMDashboard.__new__(FIMDashboard)
+    dashboard._closing = False
+    dashboard._poll_after_id = None
+    dashboard._pending_after_ids = set()
+    dashboard._active_alert = None
+    dashboard.root = FakeRoot()
+    dashboard._stop_monitor = lambda: None
+
+    calls = []
+    monkeypatch.setattr("fim_app.ui.app.background_worker_status", lambda: (True, 4321))
+    monkeypatch.setattr(
+        "fim_app.ui.app.stop_background_worker",
+        lambda: (calls.append("stop") is None, "stop signal sent"),
+    )
+
+    dashboard._on_close()
+
+    assert calls == ["stop"]
+    assert dashboard._closing is True
+    assert dashboard.root.destroyed is True
