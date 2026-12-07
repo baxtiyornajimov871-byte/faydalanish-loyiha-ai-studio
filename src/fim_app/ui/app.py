@@ -4,14 +4,16 @@ from __future__ import annotations
 import getpass
 import os
 import socket
+import sqlite3
 import sys
 import threading
 import time
 import tkinter as tk
-from collections import Counter
+from collections import Counter, OrderedDict
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import Any
 
 from fim_app.background import (
     FILES_SCOPE_SENTINEL,
@@ -162,6 +164,13 @@ class FIMDashboard:
         self._background_failure_reported = False
         self._background_start_requested_at: float | None = None
         self._local_monitor_failure_reported = False
+        self._handled_event_ids: OrderedDict[int, None] = OrderedDict()
+        self._last_seen_event_id: int = 0
+        self._last_seen_event_anchor: str | None = None
+        self._last_event_guard_stat: tuple[bool, int, int] | None = None
+        self._last_event_storage_stat: tuple[tuple[bool, int, int], ...] | None = None
+        self._event_sync_initialized: bool = False
+        self._poll_journal_tamper_reported: bool = False
 
         self.screens: dict[str, tk.Frame] = {}
         self._nav_buttons: dict[str, tuple[tk.Frame, tk.Frame, tk.Label, tk.Label]] = {}
@@ -181,6 +190,7 @@ class FIMDashboard:
         self._bind_shortcuts()
         self._restore_baseline_selection_state()
         self._refresh_all_views()
+        self._initialize_event_watermark()
         self.show_screen("dashboard")
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_after_id = self._safe_after(1200, self._poll_background_status)
@@ -650,9 +660,79 @@ class FIMDashboard:
         host = str(host).replace("\n", " ").replace("\r", " ")[:128]
         return f"Foydalanuvchi={user}; kompyuter={host}; PID={os.getpid()}"
 
-    def _record_ui_action(self, event_type: str, path: str, details: str) -> None:
+    def _ensure_event_sync_state(self) -> None:
+        if not hasattr(self, "_handled_event_ids"):
+            self._handled_event_ids = OrderedDict()
+        if not hasattr(self, "_last_seen_event_id"):
+            self._last_seen_event_id = 0
+        if not hasattr(self, "_last_seen_event_anchor"):
+            self._last_seen_event_anchor = None
+        if not hasattr(self, "_last_event_guard_stat"):
+            self._last_event_guard_stat = None
+        if not hasattr(self, "_last_event_storage_stat"):
+            self._last_event_storage_stat = None
+        if not hasattr(self, "_event_sync_initialized"):
+            self._event_sync_initialized = False
+        if not hasattr(self, "_poll_journal_tamper_reported"):
+            self._poll_journal_tamper_reported = False
+        if not hasattr(self, "alert_manager"):
+            cooldown = getattr(getattr(self, "preferences", None), "alert_cooldown_seconds", 30.0)
+            self.alert_manager = AlertManager(cooldown_seconds=cooldown)
+
+    def _remember_handled_event_id(self, event_id: Any) -> int | None:
+        if event_id is None:
+            return None
         try:
-            self.database.add_event(event_type, path, details=f"{details}; {self._operator_context()}")
+            numeric_id = int(event_id)
+        except (TypeError, ValueError):
+            return None
+        if numeric_id <= 0:
+            return None
+        self._ensure_event_sync_state()
+        self._handled_event_ids[numeric_id] = None
+        self._handled_event_ids.move_to_end(numeric_id)
+        while len(self._handled_event_ids) > 4096:
+            self._handled_event_ids.popitem(last=False)
+        return numeric_id
+
+    def _mark_local_event_written(self, event_id: Any) -> None:
+        self._ensure_event_sync_state()
+        numeric_id = self._remember_handled_event_id(event_id)
+        if numeric_id is None:
+            return
+        if numeric_id == self._last_seen_event_id + 1:
+            self._last_seen_event_id = numeric_id
+            if hasattr(self.database, "get_event_poll_hint"):
+                try:
+                    max_id, anchor, guard_stat, storage_stat = self.database.get_event_poll_hint(timeout=0.25)
+                    if max_id == numeric_id:
+                        self._last_seen_event_anchor = anchor
+                        self._last_event_guard_stat = guard_stat
+                        self._last_event_storage_stat = storage_stat
+                        self._event_sync_initialized = True
+                except (sqlite3.Error, OSError, PermissionError, ValueError):
+                    pass
+
+    def _initialize_event_watermark(self) -> None:
+        self._ensure_event_sync_state()
+        if not hasattr(self.database, "get_event_poll_hint"):
+            return
+        try:
+            max_id, anchor, guard_stat, storage_stat = self.database.get_event_poll_hint(timeout=0.5)
+        except (sqlite3.Error, OSError, PermissionError, ValueError):
+            return
+        self._last_seen_event_id = max(int(max_id), max(getattr(self, "_event_rows", {}).keys(), default=0))
+        self._last_seen_event_anchor = anchor
+        self._last_event_guard_stat = guard_stat
+        self._last_event_storage_stat = storage_stat
+        self._event_sync_initialized = True
+
+    def _record_ui_action(self, event_type: str, path: str, details: str) -> None
+        try:
+            event_id = self.database.add_event(
+                event_type, path, details=f"{details}; {self._operator_context()}"
+            )
+            self._mark_local_event_written(event_id)
             self._refresh_all_views()
         except Exception as exc:
             self.status.set(f"Amal bajarildi, ammo nazorat jurnaliga yozilmadi: {exc}")
@@ -1003,17 +1083,30 @@ class FIMDashboard:
                     event_path = str(target_value)
                     event_details = f"Etalon yaratildi; fayllar soni={len(records)}; {self._operator_context()}"
                 audit_warning = None
+                audit_event_id: int | None = None
                 try:
-                    self.database.add_event("BASELINE_CREATED", event_path, details=event_details)
+                    audit_event_id = self.database.add_event("BASELINE_CREATED", event_path, details=event_details)
                 except Exception as audit_error:
                     audit_warning = str(audit_error)
-                self._safe_after(0, lambda warning=audit_warning: self._scan_done(len(records), len(errors), warning))
+                self._safe_after(
+                    0,
+                    lambda warning=audit_warning, ev_id=audit_event_id: self._scan_done(
+                        len(records), len(errors), warning, ev_id
+                    ),
+                )
             except Exception as exc:
                 self._safe_after(0, lambda error=str(exc): self._show_error(error))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _scan_done(self, count: int, _errors: int, audit_warning: str | None = None) -> None:
+    def _scan_done(
+        self,
+        count: int,
+        _errors: int,
+        audit_warning: str | None = None,
+        audit_event_id: int | None = None,
+    ) -> None:
+        self._mark_local_event_written(audit_event_id)
         self._last_files_comparison = None
         self._last_files_findings = None
         self._last_files_diff_count = None
@@ -1128,9 +1221,10 @@ class FIMDashboard:
         self.mon_card_local.config(text="O‘chiq", fg=self.TEXT)
         self.status.set("Kuzatuv to‘xtatildi")
 
-    def _on_event(self, event: dict[str, str | None]) -> None:
+    def _on_event(self, event: dict[str, Any]) -> None:
         if self._closing:
             return
+        self._mark_local_event_written(event.get("id"))
         self._refresh_all_views()
         event_type = str(event.get("event_type") or "UNKNOWN")
         if event_type == "JOURNAL_INTEGRITY_ERROR" or (
@@ -1246,6 +1340,23 @@ class FIMDashboard:
         )
 
     def _refresh_events(self) -> None:
+        selected_event_id: int | None = None
+        scroll_top: float | None = None
+        try:
+            current_selection = self.table.selection()
+            if current_selection and hasattr(self.table, "item"):
+                selected_values = self.table.item(current_selection[0], "values")
+                if selected_values and len(selected_values) > 2 and selected_values[2] != "HODISA TOPILMADI":
+                    selected_event_id = int(selected_values[0])
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            selected_event_id = None
+        try:
+            current_yview = self.table.yview()
+            if current_yview:
+                scroll_top = float(current_yview[0])
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            scroll_top = None
+
         for item in self.table.get_children():
             self.table.delete(item)
         if hasattr(self, "dashboard_events_table"):
@@ -1280,6 +1391,7 @@ class FIMDashboard:
         }.get(selected_risk_label, selected_risk_label)
 
         visible_count = 0
+        restored_iid: str | None = None
         for idx, event in enumerate(events):
             digest = event.get("new_sha256") or "—"
             event_type = event.get("event_type", "")
@@ -1313,11 +1425,13 @@ class FIMDashboard:
             )).lower()
             if query and query not in searchable:
                 continue
-            self.table.insert(
+            inserted_iid = self.table.insert(
                 "", "end",
                 values=(event_id, created_at, event_type_label, risk_label, file_name, path, digest),
                 tags=(risk_tag,),
             )
+            if selected_event_id is not None and event_id == selected_event_id:
+                restored_iid = inserted_iid
             visible_count += 1
 
         if visible_count == 0:
@@ -1326,6 +1440,18 @@ class FIMDashboard:
                 values=(0, "—", "HODISA TOPILMADI", "—", "—", "Izlash yoki xavf darajasi bo‘yicha natija topilmadi", "—"),
                 tags=("unknown",),
             )
+        elif restored_iid is not None and hasattr(self.table, "selection_set"):
+            try:
+                self.table.selection_set(restored_iid)
+                if hasattr(self.table, "focus"):
+                    self.table.focus(restored_iid)
+            except tk.TclError:
+                pass
+        if scroll_top is not None and hasattr(self.table, "yview_moveto"):
+            try:
+                self.table.yview_moveto(scroll_top)
+            except tk.TclError:
+                pass
         self._update_event_inspector()
 
     def _update_event_inspector(self, _event=None) -> None:
@@ -1556,12 +1682,13 @@ class FIMDashboard:
                 else f"Foydalanuvchi roziligi bilan etalon nusxasi tiklandi; {self._operator_context()}"
             )
             try:
-                self.database.add_event(
+                restored_event_id = self.database.add_event(
                     "RESTORED", path,
                     old_sha256=new_sha,
                     new_sha256=old_digest,
                     details=event_note,
                 )
+                self._mark_local_event_written(restored_event_id)
             except Exception as audit_error:
                 messagebox.showwarning(
                     "Fayl tiklandi, ammo nazorat jurnaliga yozishda xato yuz berdi",
@@ -1764,6 +1891,7 @@ class FIMDashboard:
                 def finish() -> None:
                     self._last_files_diff_count = diff_count
                     self._refresh_events()
+                    self._initialize_event_watermark()
                     self._update_metrics()
                     self._refresh_monitor_page(refresh_feed=True)
                     self._refresh_files_page(findings_override=findings)
@@ -2272,9 +2400,143 @@ class FIMDashboard:
         self.status.set("Sozlamalar standart holatga qaytarildi")
 
     # ---- Metrics, Integrity, Backup Archives, Background, Autostart, Help ----
+    def _refresh_views_for_background_events(self) -> None:
+        if self._closing:
+            return
+        self._refresh_events()
+        self._update_metrics()
+        current_screen = getattr(self, "_current_screen", None)
+        if current_screen == "reports":
+            self._refresh_reports_page()
+        elif current_screen == "monitor":
+            self._refresh_worker_log_preview()
+
+    def _dispatch_background_alerts(self, events: list[dict[str, Any]]) -> None:
+        if self._closing or not self.preferences.popup_alerts_enabled:
+            return
+        self._ensure_event_sync_state()
+        evaluated = []
+        for event in events:
+            alert = self.alert_manager.evaluate(event)
+            if alert is not None:
+                evaluated.append(alert)
+        if not evaluated:
+            return
+        top_alert = max(
+            evaluated,
+            key=lambda item: (1 if item.severity == "KRITIK" else 0),
+        )
+        # Bir partiyada bir nechta bir xil darajadagi muhim hodisa bo'lsa eng so'nggisini tanlaymiz.
+        for candidate in reversed(evaluated):
+            if candidate.severity == top_alert.severity:
+                top_alert = candidate
+                break
+        message = top_alert.message
+        if len(evaluated) > 1:
+            message += f"\n\n(Bir vaqtning o‘zida jami {len(evaluated)} ta muhim hodisa aniqlandi)"
+        self._show_alert(top_alert.title, message, top_alert.severity)
+
+    def _handle_poll_integrity_failure(
+        self,
+        reason: str,
+        storage_hint: tuple[int, str | None, tuple[bool, int, int], tuple[tuple[bool, int, int], ...]] | None = None,
+    ) -> None:
+        if self._closing:
+            return
+        self._ensure_event_sync_state()
+        if storage_hint is not None:
+            self._last_seen_event_id, self._last_seen_event_anchor, self._last_event_guard_stat, self._last_event_storage_stat = storage_hint
+        self._event_sync_initialized = True
+        self._refresh_views_for_background_events()
+        self.status.set(f"Xavfsizlik xatosi: nazorat jurnali yaxlitligi tasdiqlanmadi — {reason}")
+        if not self._poll_journal_tamper_reported:
+            self._poll_journal_tamper_reported = True
+            if self.preferences.popup_alerts_enabled and not self._closing:
+                alert = self.alert_manager.evaluate({
+                    "event_type": "JOURNAL_INTEGRITY_ERROR",
+                    "path": str(self.database.database_path),
+                    "details": reason,
+                })
+                if alert is not None:
+                    self._show_alert(alert.title, alert.message, alert.severity)
+
+    def _poll_new_database_events(self) -> None:
+        if self._closing:
+            return
+        self._ensure_event_sync_state()
+        if not hasattr(self.database, "get_event_poll_hint") or not hasattr(self.database, "get_events_since_verified"):
+            return
+        try:
+            max_id, anchor, guard_stat, storage_stat = self.database.get_event_poll_hint(timeout=0.25)
+        except sqlite3.OperationalError:
+            self.status.set("Ma’lumotlar bazasi band; hodisalar keyingi tekshiruvda yangilanadi")
+            return
+        except (PermissionError, OSError, ValueError) as exc:
+            self._handle_poll_integrity_failure(str(exc))
+            return
+
+        current_hint = (max_id, anchor, guard_stat, storage_stat)
+        previous_hint = (
+            self._last_seen_event_id,
+            self._last_seen_event_anchor,
+            self._last_event_guard_stat,
+            self._last_event_storage_stat,
+        )
+        if self._event_sync_initialized and current_hint == previous_hint:
+            return
+
+        try:
+            verified_max_id, verified_anchor, new_events = self.database.get_events_since_verified(
+                after_id=self._last_seen_event_id,
+                limit=self.preferences.event_display_limit,
+                timeout=0.5,
+            )
+        except sqlite3.OperationalError:
+            self.status.set("Ma’lumotlar bazasi band; hodisalar keyingi tekshiruvda yangilanadi")
+            return
+        except PermissionError as exc:
+            self._handle_poll_integrity_failure(str(exc), storage_hint=current_hint)
+            return
+        except Exception as exc:
+            self.status.set(f"Yangi hodisalarni tekshirishda xato: {exc}")
+            return
+
+        self._last_seen_event_id = max(self._last_seen_event_id, int(verified_max_id))
+        self._last_seen_event_anchor = verified_anchor
+        self._last_event_guard_stat = guard_stat
+        self._last_event_storage_stat = storage_stat
+        self._event_sync_initialized = True
+        self._poll_journal_tamper_reported = False
+
+        unseen_events: list[dict[str, Any]] = []
+        for ev in new_events:
+            ev_id = int(ev.get("id") or 0)
+            if ev_id > 0 and ev_id in self._handled_event_ids:
+                continue
+            if ev_id > 0:
+                self._remember_handled_event_id(ev_id)
+            unseen_events.append(ev)
+
+        if not unseen_events or self._closing:
+            return
+
+        self._refresh_views_for_background_events()
+        if len(unseen_events) == 1:
+            latest = unseen_events[0]
+            self.status.set(
+                f"Fon kuzatuvida yangi hodisa: {self._event_label(str(latest.get('event_type') or 'UNKNOWN'))} — {latest.get('path') or ''}"
+            )
+        else:
+            latest = unseen_events[-1]
+            self.status.set(
+                f"Fon kuzatuvida {len(unseen_events)} ta yangi hodisa aniqlandi (oxirgisi: {self._event_label(str(latest.get('event_type') or 'UNKNOWN'))})"
+            )
+        self._dispatch_background_alerts(unseen_events)
+
     def _poll_background_status(self) -> None:
         if self._closing:
             return
+        self._ensure_event_sync_state()
         if self.monitor is not None:
             observer = self.monitor._observer
             if self.monitor._closed or observer is None or not observer.is_alive():
@@ -2286,7 +2548,8 @@ class FIMDashboard:
                     self._local_monitor_failure_reported = True
                     details = "Oyna ichidagi fayl kuzatuvi kutilmaganda to‘xtadi. Etalon va nazorat jurnali yaxlitligini tekshiring."
                     try:
-                        self.database.add_event("ERROR", self.folder.get().strip() or "FIM", details=details)
+                        err_event_id = self.database.add_event("ERROR", self.folder.get().strip() or "FIM", details=details)
+                        self._mark_local_event_written(err_event_id)
                         self._refresh_all_views()
                     except Exception:
                         pass
@@ -2315,7 +2578,8 @@ class FIMDashboard:
                         if reason:
                             details += f"\n\nOxirgi qayd: {reason}"
                         try:
-                            self.database.add_event("ERROR", str(WORKER_LOG), details=details)
+                            err_event_id = self.database.add_event("ERROR", str(WORKER_LOG), details=details)
+                            self._mark_local_event_written(err_event_id)
                             self._refresh_all_views()
                         except Exception:
                             pass
@@ -2333,7 +2597,8 @@ class FIMDashboard:
                     if reason:
                         details += f"\n\nOxirgi qayd: {reason}"
                     try:
-                        self.database.add_event("ERROR", str(WORKER_LOG), details=details)
+                        err_event_id = self.database.add_event("ERROR", str(WORKER_LOG), details=details)
+                        self._mark_local_event_written(err_event_id)
                         self._refresh_all_views()
                     except Exception:
                         pass
@@ -2346,6 +2611,17 @@ class FIMDashboard:
             self.status.set(f"Fon holatini tekshirishda xato: {exc}")
         if self._closing:
             return
+        self._poll_new_database_events()
+        if self._closing:
+            return
+        prev_poll_id = getattr(self, "_poll_after_id", None)
+        pending_ids = getattr(self, "_pending_after_ids", None)
+        if prev_poll_id is not None and isinstance(pending_ids, set) and prev_poll_id in pending_ids:
+            pending_ids.discard(prev_poll_id)
+            try:
+                self.root.after_cancel(prev_poll_id)
+            except (AttributeError, tk.TclError):
+                pass
         self._poll_after_id = self._safe_after(3000, self._poll_background_status)
 
     def _update_metrics(self) -> None:

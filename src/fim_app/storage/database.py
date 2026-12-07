@@ -42,7 +42,7 @@ class Database:
         self._lock = threading.RLock()
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self, timeout: float = 15.0) -> Iterator[sqlite3.Connection]:
         # DB fayli yoki uning ota kataloglari link bo'lsa SQLite targetga ergashmasin.
         if has_reparse_component(self.database_path.parent):
             raise PermissionError("Ma'lumotlar bazasi jildi ramziy havola yoki maxsus yönaltirilgan manzil bölişi mumkin emas.")
@@ -54,11 +54,12 @@ class Database:
                 if not self._storage_acl_ready:
                     self._secure_storage_acl()
                     self._storage_acl_ready = True
-        connection = sqlite3.connect(self.database_path, timeout=15)
+        timeout_val = max(0.05, float(timeout))
+        connection = sqlite3.connect(self.database_path, timeout=timeout_val)
         connection.row_factory = sqlite3.Row
         try:
             connection.execute("PRAGMA foreign_keys = ON")
-            connection.execute("PRAGMA busy_timeout = 15000")
+            connection.execute(f"PRAGMA busy_timeout = {int(round(timeout_val * 1000))}")
             connection.execute("PRAGMA trusted_schema = OFF")
             with connection:
                 yield connection
@@ -697,6 +698,80 @@ class Database:
 
     def get_events(self, limit: int = 500) -> list[dict[str, Any]]:
         return list(self.iter_events(limit=limit))
+
+
+    @staticmethod
+    def _stat_marker(path: Path) -> tuple[bool, int, int]:
+        try:
+            if has_reparse_component(path):
+                raise PermissionError(f"Xavfsiz bo‘lmagan fayl havolasi aniqlandi: {path}")
+            st = path.lstat()
+            return (True, int(st.st_size), int(st.st_mtime_ns))
+        except FileNotFoundError:
+            return (False, 0, 0)
+
+    def get_event_poll_hint(
+        self, timeout: float = 0.25
+    ) -> tuple[int, str | None, tuple[bool, int, int], tuple[tuple[bool, int, int], ...]]:
+        """Butun HMAC zanjirini tekshirmasdan, O(1) WAL/DB holati va oxirgi hodisa belgisini qaytaradi."""
+        guard_stat = self._stat_marker(self._event_guard_path)
+        wal_path = Path(f"{self.database_path}-wal")
+        storage_stat = (
+            self._stat_marker(self.database_path),
+            self._stat_marker(wal_path),
+        )
+        with self._connect(timeout=timeout) as connection:
+            connection.execute("BEGIN")
+            max_row = connection.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM events").fetchone()
+            anchor_row = connection.execute(
+                "SELECT value FROM security_metadata WHERE key='event_anchor'"
+            ).fetchone()
+            max_id = int(max_row["max_id"]) if max_row else 0
+            anchor = str(anchor_row["value"]) if anchor_row and anchor_row["value"] is not None else None
+        return max_id, anchor, guard_stat, storage_stat
+
+    def get_events_since_verified(
+        self,
+        after_id: int = 0,
+        limit: int | None = None,
+        batch_size: int = 512,
+        timeout: float = 0.5,
+    ) -> tuple[int, str | None, list[dict[str, Any]]]:
+        """Jurnal HMAC yaxlitligini tekshirib, after_id dan keyingi yangi hodisalarni vaqt tartibida qaytaradi."""
+        if after_id < 0:
+            raise ValueError("after_id manfiy bo‘lishi mumkin emas")
+        if limit is not None and limit < 1:
+            raise ValueError("Ko‘rsatish chegarasi kamida 1 bo‘lishi kerak")
+        if batch_size < 1:
+            raise ValueError("O‘qish bo‘lagi hajmi kamida 1 bo‘lishi kerak")
+        with self._connect(timeout=timeout) as connection:
+            connection.execute("BEGIN")
+            if not self._verify_event_guard() or not self._verify_event_integrity_connection(connection):
+                raise PermissionError("Nazorat jurnalining HMAC zanjiri buzilgan. Jurnalni ko‘rsatish taqiqlandi.")
+            max_row = connection.execute("SELECT COALESCE(MAX(id), 0) AS max_id FROM events").fetchone()
+            anchor_row = connection.execute(
+                "SELECT value FROM security_metadata WHERE key='event_anchor'"
+            ).fetchone()
+            current_max_id = int(max_row["max_id"]) if max_row else 0
+            current_anchor = str(anchor_row["value"]) if anchor_row and anchor_row["value"] is not None else None
+            cursor = connection.execute(
+                "SELECT * FROM events WHERE id > ? ORDER BY id ASC",
+                (int(after_id),),
+            )
+            rows: list[dict[str, Any]] = []
+            while True:
+                batch = cursor.fetchmany(batch_size)
+                if not batch:
+                    break
+                for raw in batch:
+                    row = dict(raw)
+                    row["integrity_status"] = (
+                        "HMAC bilan tasdiqlangan" if row.get("event_hmac") else "Eski yozuv — imzosiz"
+                    )
+                    rows.append(row)
+            if limit is not None and len(rows) > limit:
+                rows = rows[-limit:]
+            return current_max_id, current_anchor, rows
 
 
     def export_secure_backup(self, destination: str | Path) -> Path:
