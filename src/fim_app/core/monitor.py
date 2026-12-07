@@ -582,7 +582,8 @@ class FileMonitor:
     ) -> None:
         """Fayl yo'qolishini qisqa kutishdan keyin tasdiqlaydi."""
         cancel_event = cancel_event or self._process_cancel
-        if cancel_event.wait(max(0.25, self.debounce_seconds)):
+        confirmation_delay = min(max(0.25, self.debounce_seconds), 1.0)
+        if cancel_event.wait(confirmation_delay):
             return
         norm_path = self._norm_key(path)
         now = time.monotonic()
