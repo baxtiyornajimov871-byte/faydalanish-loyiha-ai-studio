@@ -34,37 +34,47 @@ def build_security_page(app, parent: tk.Frame) -> None:
 
     ctrl_outer, ctrl = create_card_panel(content, padding_x=14, padding_y=12)
     ctrl_outer.pack(fill="x", pady=(0, 12))
-    row1 = tk.Frame(ctrl, bg=Palette.PANEL)
-    row1.pack(fill="x", pady=(0, 6))
+    toolbar = tk.Frame(ctrl, bg=Palette.PANEL)
+    toolbar.pack(fill="x")
+    for col in range(4):
+        toolbar.grid_columnconfigure(col, weight=1, uniform="security_actions")
     ttk.Button(
-        row1, text="To‘liq yaxlitlikni tekshirish (F8)", style="Accent.TButton",
+        toolbar, text="To‘liq yaxlitlikni tekshirish (F8)", style="Accent.TButton",
         command=app._verify_integrity,
-    ).pack(side="left", padx=(0, 8))
+    ).grid(row=0, column=0, sticky="ew", padx=(0, 6), pady=2)
     ttk.Button(
-        row1, text="Kriptografik diagnostikani ishga tushirish", style="Primary.TButton",
+        toolbar, text="Kriptografik diagnostikani ishga tushirish", style="Primary.TButton",
         command=app._run_security_diagnostics,
-    ).pack(side="left")
-    ttk.Button(row1, text="Yangilash (F5)", command=app._refresh_security_page).pack(side="right")
-
-    row2 = tk.Frame(ctrl, bg=Palette.PANEL)
-    row2.pack(fill="x")
+    ).grid(row=0, column=1, sticky="ew", padx=3, pady=2)
     ttk.Button(
-        row2, text="Tanlangan jild ruxsat va havola auditi",
+        toolbar, text="Tanlangan jild ruxsat va havola auditi",
         command=app._audit_selected_folder_security,
-    ).pack(side="left")
+    ).grid(row=0, column=2, sticky="ew", padx=3, pady=2)
+    ttk.Button(
+        toolbar, text="Yangilash (F5)", command=app._refresh_security_page,
+    ).grid(row=0, column=3, sticky="ew", padx=(6, 0), pady=2)
 
     diag_outer, diag = create_card_panel(content, padding_x=14, padding_y=12)
     diag_outer.pack(fill="both", expand=True)
     tk.Label(
-        diag, text="XAVFSIZLIK DIAGNOSTIKASI VA KRIPTOGRAFIK HISOBOT", bg=Palette.PANEL, fg=Palette.TEXT,
+        diag, text="XAVFSIZLIK DIAGNOSTIKASI VA KRIPTOGRAFIK HISOBOT",
+        bg=Palette.PANEL, fg=Palette.TEXT,
         font=("Segoe UI Semibold", 10),
+    ).pack(anchor="w", pady=(0, 8))
+    tk.Label(
+        diag, text="HMAC-SHA256  /  EVENT GUARD  /  DPAPI  /  ACL",
+        bg=Palette.PANEL, fg=Palette.MUTED,
+        font=("Segoe UI", 8),
     ).pack(anchor="w", pady=(0, 8))
 
     wrap = tk.Frame(diag, bg=Palette.PANEL)
     wrap.pack(fill="both", expand=True)
     app.security_diag_text = tk.Text(
         wrap, height=11, wrap="word", bg=Palette.CARD, fg=Palette.TEXT,
-        relief="flat", font=("Consolas", 10), padx=12, pady=10,
+        insertbackground=Palette.TEXT, selectbackground="#24476a",
+        selectforeground="#ffffff", relief="flat",
+        font=("Consolas", 9.5), padx=12, pady=10,
+        spacing1=3, spacing3=3,
     )
     scroll = ttk.Scrollbar(wrap, orient="vertical", command=app.security_diag_text.yview)
     app.security_diag_text.configure(yscrollcommand=scroll.set, state="disabled")
@@ -90,43 +100,108 @@ def build_backup_page(app, parent: tk.Frame) -> None:
     app.bak_card_size = create_metric_card(cards, "OMBOR HAJMI", "0 B", "%LOCALAPPDATA%\\Integrex\\backups", Palette.BLUE, 1, total_columns=3)
     app.bak_card_verified = create_metric_card(cards, "ARXIV VA TEKSHIRUV", "Tayyor", "SQLite + DPAPI + Guard", Palette.PURPLE, 2, total_columns=3)
 
-    ctrl_outer, ctrl = create_card_panel(content, padding_x=14, padding_y=12)
-    ctrl_outer.pack(fill="x", pady=(0, 12))
-    row1 = tk.Frame(ctrl, bg=Palette.PANEL)
-    row1.pack(fill="x", pady=(0, 6))
-    ttk.Button(
-        row1, text="Himoyalangan baza nusxasini saqlash (Ctrl+Shift+B)", style="Accent.TButton",
-        command=app._export_secure_backup,
-    ).pack(side="left", padx=(0, 8))
-    ttk.Button(
-        row1, text="Zaxira arxivini tekshirish (F9)", style="Primary.TButton",
-        command=app._verify_secure_backup,
-    ).pack(side="left")
-    ttk.Button(row1, text="Yangilash (F5)", command=app._refresh_backup_page).pack(side="right")
+    actions = tk.Frame(content, bg=Palette.BG)
+    actions.pack(fill="x", pady=(0, 10))
+    actions.grid_columnconfigure(0, weight=1, uniform="backup_groups")
+    actions.grid_columnconfigure(1, weight=1, uniform="backup_groups")
 
-    row2 = tk.Frame(ctrl, bg=Palette.PANEL)
-    row2.pack(fill="x", pady=(0, 8))
+    secure_outer, secure = create_card_panel(actions, padding_x=12, padding_y=10)
+    secure_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    tk.Label(
+        secure, text="HIMOYALANGAN ARXIV  ·  .FIMBACKUP",
+        bg=Palette.PANEL, fg=Palette.ACCENT,
+        font=("Segoe UI Semibold", 9),
+    ).pack(anchor="w", pady=(0, 8))
+    secure_buttons = tk.Frame(secure, bg=Palette.PANEL)
+    secure_buttons.pack(fill="x")
+    secure_buttons.grid_columnconfigure(0, weight=1, uniform="secure_backup_buttons")
+    secure_buttons.grid_columnconfigure(1, weight=1, uniform="secure_backup_buttons")
     ttk.Button(
-        row2, text="Barcha .bin nusxalarni tekshirish",
+        secure_buttons, text="Himoyalangan baza nusxasini saqlash (Ctrl+Shift+B)",
+        style="Accent.TButton", command=app._export_secure_backup,
+    ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+    ttk.Button(
+        secure_buttons, text="Zaxira arxivini tekshirish (F9)",
+        style="Primary.TButton", command=app._verify_secure_backup,
+    ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+    tk.Label(
+        secure, text="Ma’lumotlar bazasi, DPAPI kaliti va jurnal himoya belgisi",
+        bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 8),
+        anchor="w", justify="left", wraplength=520,
+    ).pack(fill="x", pady=(7, 0))
+
+    snapshot_outer, snapshot = create_card_panel(actions, padding_x=12, padding_y=10)
+    snapshot_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+    tk.Label(
+        snapshot, text="FAYL NUSXALARI  ·  .BIN",
+        bg=Palette.PANEL, fg=Palette.BLUE,
+        font=("Segoe UI Semibold", 9),
+    ).pack(anchor="w", pady=(0, 8))
+    snapshot_buttons = tk.Frame(snapshot, bg=Palette.PANEL)
+    snapshot_buttons.pack(fill="x")
+    snapshot_buttons.grid_columnconfigure(0, weight=1, uniform="bin_backup_buttons")
+    snapshot_buttons.grid_columnconfigure(1, weight=1, uniform="bin_backup_buttons")
+    ttk.Button(
+        snapshot_buttons, text="Barcha .bin nusxalarni tekshirish",
         command=app._verify_all_backup_snapshots,
-    ).pack(side="left", padx=(0, 8))
+    ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
     ttk.Button(
-        row2, text="Tanlangan nusxadan tiklash",
+        snapshot_buttons, text="Tanlangan nusxadan tiklash",
         command=app._restore_selected_backup_snapshot,
-    ).pack(side="left")
+    ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+    tk.Label(
+        snapshot, text="SHA-256 xesh bo‘yicha saqlangan fayl nusxalari",
+        bg=Palette.PANEL, fg=Palette.MUTED, font=("Segoe UI", 8),
+        anchor="w", justify="left", wraplength=520,
+    ).pack(fill="x", pady=(7, 0))
 
+    path_outer, path_panel = create_card_panel(content, padding_x=14, padding_y=10)
+    path_outer.pack(fill="x", pady=(0, 10))
+    path_header = tk.Frame(path_panel, bg=Palette.PANEL)
+    path_header.pack(fill="x", pady=(0, 5))
+    tk.Label(
+        path_header, text="ZAXIRA OMBORI MANZILI",
+        bg=Palette.PANEL, fg=Palette.MUTED,
+        font=("Segoe UI Semibold", 8),
+    ).pack(side="left")
+    tk.Label(
+        path_header, text="LOCAL BACKUP STORE",
+        bg=Palette.PANEL, fg=Palette.ACCENT,
+        font=("Segoe UI Semibold", 8),
+    ).pack(side="right")
     app.backup_path_label = tk.Label(
-        ctrl, text="Zaxira jildi: —", bg=Palette.PANEL, fg=Palette.MUTED,
-        font=("Segoe UI", 8), anchor="w", wraplength=760, justify="left",
+        path_panel, text="Zaxira ombori: —", bg=Palette.CARD, fg=Palette.TEXT,
+        font=("Consolas", 9), anchor="w", justify="left",
+        padx=10, pady=8, wraplength=900,
     )
     app.backup_path_label.pack(fill="x")
-    ctrl.bind(
+    path_panel.bind(
         "<Configure>",
-        lambda e: app.backup_path_label.configure(wraplength=max(300, e.width - 28)),
+        lambda e: app.backup_path_label.configure(wraplength=max(240, e.width - 32)),
     )
+
+    refresh_row = tk.Frame(content, bg=Palette.BG)
+    refresh_row.pack(fill="x", pady=(0, 8))
+    ttk.Button(
+        refresh_row, text="Zaxira ro‘yxatini yangilash (F5)",
+        command=app._refresh_backup_page,
+    ).pack(side="right")
 
     tbl_outer, tbl_inner = create_card_panel(content, padding_x=12, padding_y=12)
     tbl_outer.pack(fill="both", expand=True)
+    table_header = tk.Frame(tbl_inner, bg=Palette.PANEL)
+    table_header.pack(fill="x", pady=(0, 8))
+    tk.Label(
+        table_header, text="ZAXIRA NUSXALARI RO‘YXATI",
+        bg=Palette.PANEL, fg=Palette.TEXT,
+        font=("Segoe UI Semibold", 10),
+    ).pack(side="left")
+    tk.Label(
+        table_header, text=".BIN  /  SHA-256",
+        bg=Palette.PANEL, fg=Palette.MUTED,
+        font=("Segoe UI", 8),
+    ).pack(side="right")
+
     wrap = tk.Frame(tbl_inner, bg=Palette.PANEL)
     wrap.pack(fill="both", expand=True)
     cols = ("digest", "file", "size", "mtime", "status")
