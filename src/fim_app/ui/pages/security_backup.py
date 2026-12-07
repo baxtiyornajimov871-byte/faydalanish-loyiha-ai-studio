@@ -105,7 +105,7 @@ def build_backup_page(app, parent: tk.Frame) -> None:
     actions.grid_columnconfigure(0, weight=1, uniform="backup_groups")
     actions.grid_columnconfigure(1, weight=1, uniform="backup_groups")
 
-    secure_outer, secure = create_card_panel(actions, padding_x=12, padding_y=10)
+    secure_outer, secure = create_card_panel(actions, padding_x=12, padding_y=10, apply_default_pack_padding=False)
     secure_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
     tk.Label(
         secure, text="HIMOYALANGAN ARXIV  ·  .FIMBACKUP",
@@ -130,7 +130,7 @@ def build_backup_page(app, parent: tk.Frame) -> None:
         anchor="w", justify="left", wraplength=520,
     ).pack(fill="x", pady=(7, 0))
 
-    snapshot_outer, snapshot = create_card_panel(actions, padding_x=12, padding_y=10)
+    snapshot_outer, snapshot = create_card_panel(actions, padding_x=12, padding_y=10, apply_default_pack_padding=False)
     snapshot_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
     tk.Label(
         snapshot, text="FAYL NUSXALARI  ·  .BIN",

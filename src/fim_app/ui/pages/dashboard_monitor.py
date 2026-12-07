@@ -98,9 +98,9 @@ def build_dashboard_page(app, parent: tk.Frame) -> None:
     protection.grid_columnconfigure(0, weight=1, uniform="protection")
     protection.grid_columnconfigure(1, weight=1, uniform="protection")
 
-    background_outer, background = create_card_panel(protection, padding_x=12, padding_y=10)
+    background_outer, background = create_card_panel(protection, padding_x=12, padding_y=10, apply_default_pack_padding=False)
     background_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
-    backup_outer, backup = create_card_panel(protection, padding_x=12, padding_y=10)
+    backup_outer, backup = create_card_panel(protection, padding_x=12, padding_y=10, apply_default_pack_padding=False)
     backup_outer.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
 
     _section_label(background, "FON KUZATUVI").pack(fill="x", pady=(0, 8))
@@ -150,7 +150,7 @@ def build_dashboard_page(app, parent: tk.Frame) -> None:
     lower.grid_columnconfigure(1, weight=2, uniform="dashboard_lower")
     lower.grid_rowconfigure(0, weight=1)
 
-    recent_outer, recent_inner = create_card_panel(lower, padding_x=12, padding_y=12)
+    recent_outer, recent_inner = create_card_panel(lower, padding_x=12, padding_y=12, apply_default_pack_padding=False)
     recent_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 4))
 
     recent_head = tk.Frame(recent_inner, bg=Palette.PANEL)
@@ -192,7 +192,7 @@ def build_dashboard_page(app, parent: tk.Frame) -> None:
     app.dashboard_events_table.tag_configure("unknown", foreground=Palette.MUTED)
     app.dashboard_events_table.bind("<Double-1>", lambda _e: app.show_screen("events"))
 
-    summary_outer, summary_inner = create_card_panel(lower, padding_x=12, padding_y=12)
+    summary_outer, summary_inner = create_card_panel(lower, padding_x=12, padding_y=12, apply_default_pack_padding=False)
     summary_outer.grid(row=0, column=1, sticky="nsew", padx=(4, 0))
     _section_label(summary_inner, "HIMOYA QATLAMLARI HOLATI").pack(fill="x", pady=(0, 8))
 
@@ -302,7 +302,7 @@ def build_monitor_page(app, parent: tk.Frame) -> None:
     body.grid_rowconfigure(1, weight=2)
     body.grid_columnconfigure(0, weight=1)
 
-    feed_outer, feed_inner = create_card_panel(body, padding_x=14, padding_y=12)
+    feed_outer, feed_inner = create_card_panel(body, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     feed_outer.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
     _section_label(feed_inner, "REAL VAQT VA MONITORING HODISALARI OQIMI").pack(
         fill="x", pady=(0, 8)
@@ -339,7 +339,7 @@ def build_monitor_page(app, parent: tk.Frame) -> None:
     app.monitor_table.tag_configure("low", foreground=Palette.ACCENT)
     app.monitor_table.tag_configure("unknown", foreground=Palette.MUTED)
 
-    log_outer, log_inner = create_card_panel(body, padding_x=14, padding_y=12)
+    log_outer, log_inner = create_card_panel(body, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     log_outer.grid(row=1, column=0, sticky="nsew")
     log_head = tk.Frame(log_inner, bg=Palette.PANEL)
     log_head.pack(fill="x", pady=(0, 8))

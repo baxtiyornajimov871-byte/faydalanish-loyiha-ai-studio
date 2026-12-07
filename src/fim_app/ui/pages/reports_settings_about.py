@@ -58,7 +58,7 @@ def build_reports_page(app, parent: tk.Frame) -> None:
     body.grid_columnconfigure(1, weight=2)
     body.grid_rowconfigure(0, weight=1)
 
-    tbl_outer, tbl_inner = create_card_panel(body, padding_x=14, padding_y=12)
+    tbl_outer, tbl_inner = create_card_panel(body, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     tbl_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
     tk.Label(
         tbl_inner, text="HODISA TURLARI KESIMIDAGI HAQIQIY STATISTIKA", bg=Palette.PANEL, fg=Palette.TEXT,
@@ -91,7 +91,7 @@ def build_reports_page(app, parent: tk.Frame) -> None:
     wrap.grid_rowconfigure(0, weight=1)
     wrap.grid_columnconfigure(0, weight=1)
 
-    bars_outer, bars_inner = create_card_panel(body, padding_x=14, padding_y=12)
+    bars_outer, bars_inner = create_card_panel(body, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     bars_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
     tk.Label(
         bars_inner, text="XAVF DARAJASI BO‘YICHA TAQSIMOT", bg=Palette.PANEL, fg=Palette.TEXT,
@@ -117,7 +117,7 @@ def build_settings_page(app, parent: tk.Frame) -> None:
     body.grid_columnconfigure(1, weight=1)
     body.grid_rowconfigure(0, weight=1)
 
-    left_outer, left = create_card_panel(body, padding_x=14, padding_y=12)
+    left_outer, left = create_card_panel(body, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     left_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
     tk.Label(
         left, text="KUZATUV VA INTERFEYS SOZLAMALARI", bg=Palette.PANEL, fg=Palette.TEXT,
@@ -155,7 +155,7 @@ def build_settings_page(app, parent: tk.Frame) -> None:
     ttk.Button(btn_row, text="Sozlamalarni saqlash", style="Accent.TButton", command=app._save_preferences_action).pack(side="left", padx=(0, 8))
     ttk.Button(btn_row, text="Standart holatga qaytarish", command=app._reset_preferences_action).pack(side="left")
 
-    right_outer, right = create_card_panel(body, padding_x=14, padding_y=12)
+    right_outer, right = create_card_panel(body, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     right_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
     tk.Label(
         right, text="WINDOWS AVTOMATIK BOSHLASH VA SAQLASH MANZILLARI", bg=Palette.PANEL, fg=Palette.TEXT,
@@ -217,7 +217,7 @@ def build_about_page(app, parent: tk.Frame) -> None:
     top.grid_columnconfigure(0, weight=1)
     top.grid_columnconfigure(1, weight=1)
 
-    info_outer, info = create_card_panel(top, padding_x=14, padding_y=12)
+    info_outer, info = create_card_panel(top, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     info_outer.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
     tk.Label(info, text="INTEGRIX (FIM)", bg=Palette.PANEL, fg=Palette.ACCENT, font=("Segoe UI Semibold", 15)).pack(anchor="w")
     tk.Label(info, text=APP_NAME, bg=Palette.PANEL, fg=Palette.TEXT, font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 8))
@@ -234,7 +234,7 @@ def build_about_page(app, parent: tk.Frame) -> None:
         tk.Label(row, text=k, bg=Palette.CARD, fg=Palette.MUTED, font=("Segoe UI", 9)).pack(side="left", padx=12, pady=6)
         tk.Label(row, text=v, bg=Palette.CARD, fg=Palette.TEXT, font=("Segoe UI Semibold", 9)).pack(side="right", padx=12, pady=6)
 
-    sys_outer, sys_card = create_card_panel(top, padding_x=14, padding_y=12)
+    sys_outer, sys_card = create_card_panel(top, padding_x=14, padding_y=12, apply_default_pack_padding=False)
     sys_outer.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
     tk.Label(sys_card, text="QURILMA VA SAQLASH MUHITI", bg=Palette.PANEL, fg=Palette.TEXT, font=("Segoe UI Semibold", 11)).pack(anchor="w", pady=(0, 8))
     try:
