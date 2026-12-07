@@ -2360,6 +2360,14 @@ class FIMDashboard:
         self._poll_new_database_events()
         if self._closing:
             return
+        prev_poll_id = getattr(self, "_poll_after_id", None)
+        pending_ids = getattr(self, "_pending_after_ids", None)
+        if prev_poll_id is not None and isinstance(pending_ids, set) and prev_poll_id in pending_ids:
+            pending_ids.discard(prev_poll_id)
+            try:
+                self.root.after_cancel(prev_poll_id)
+            except (AttributeError, tk.TclError):
+                pass
         self._poll_after_id = self._safe_after(3000, self._poll_background_status)
 
     def _update_metrics(self) -> None:

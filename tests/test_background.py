@@ -724,3 +724,97 @@ def test_background_poll_performs_no_actions_when_closing(tmp_path: Path, monkey
     assert scheduled == []
 
 
+def test_background_poll_preserves_screen_filters_and_avoids_duplicate_timers_and_full_redraw(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ctrl, _ui_db, bg_db, tracked, _alerts, scheduled, _mod = _make_background_ui_harness(
+        tmp_path, monkeypatch, popup_enabled=False
+    )
+    ctrl._current_screen = "security"
+    ctrl.event_search.set("muhim")
+    ctrl.risk_filter.set("YUQORI")
+    ctrl._refresh_events()
+    ctrl._initialize_event_watermark()
+
+    cancelled: list[str] = []
+    ctrl.root.after_cancel = lambda aid: cancelled.append(aid)
+    ctrl._poll_after_id = "stale-poll-id"
+    ctrl._pending_after_ids.add("stale-poll-id")
+
+    unexpected_calls: list[str] = []
+    ctrl._refresh_files_page = lambda *_a, **_kw: unexpected_calls.append("files")
+    ctrl._refresh_security_page = lambda *_a, **_kw: unexpected_calls.append("security")
+    ctrl._refresh_backup_page = lambda *_a, **_kw: unexpected_calls.append("backup")
+    ctrl._refresh_settings_page = lambda *_a, **_kw: unexpected_calls.append("settings")
+    ctrl._refresh_reports_page = lambda *_a, **_kw: unexpected_calls.append("reports")
+
+    other = tracked.parent / "muhim_hujjat.txt"
+    bg_db.add_event("MODIFIED", str(other), old_sha256="1" * 64, new_sha256="2" * 64)
+    ctrl._poll_background_status()
+
+    assert ctrl._current_screen == "security"
+    assert ctrl.event_search.get() == "muhim"
+    assert ctrl.risk_filter.get() == "YUQORI"
+    assert unexpected_calls == []
+    assert any(row[1][5] == str(other) for row in ctrl.table.rows)
+    assert cancelled == ["stale-poll-id"]
+    assert "stale-poll-id" not in ctrl._pending_after_ids
+    assert scheduled and scheduled[-1][0] == 3000
+
+
+def test_worker_thread_monitor_dispatches_through_safe_after_and_scan_done_dedup(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import threading
+    from fim_app.core.monitor import FileMonitor
+
+    ctrl, ui_db, _bg_db, tracked, alerts, _scheduled, _mod = _make_background_ui_harness(
+        tmp_path, monkeypatch, popup_enabled=True
+    )
+    ctrl._refresh_all_views = ctrl._refresh_views_for_background_events
+    ctrl._refresh_events()
+    ctrl._initialize_event_watermark()
+
+    scan_event_id = ui_db.add_event("BASELINE_CREATED", str(tracked.parent), details="Etalon")
+    ctrl._scan_done(1, 0, None, scan_event_id)
+    assert ctrl._last_seen_event_id == scan_event_id
+
+    marshaled: list[tuple[int, object, int]] = []
+    done = threading.Event()
+    main_tid = threading.get_ident()
+
+    def record_after(delay_ms: int, cb) -> str:
+        marshaled.append((delay_ms, cb, threading.get_ident()))
+        done.set()
+        return "after-ui"
+
+    ctrl._safe_after = record_after
+    monitor = FileMonitor(
+        tracked.parent,
+        ui_db,
+        callback=lambda event: ctrl._safe_after(0, lambda ev=event: ctrl._on_event(ev)),
+    )
+
+    worker = threading.Thread(
+        target=lambda: monitor._record("MODIFIED", str(tracked), "f" * 64, "a" * 64, details="Ishchi oqim"),
+        daemon=True,
+    )
+    worker.start()
+    assert done.wait(3)
+    worker.join(timeout=3)
+
+    # Callback worker thread'dan darhol UI popup chizmaydi, balki _safe_after(0, ...) orqali navbatga qo'yiladi
+    assert len(marshaled) == 1
+    assert marshaled[0][0] == 0
+    assert marshaled[0][2] != main_tid
+    assert alerts == []
+
+    # Asosiy UI oqimida callback bajariladi va keyingi pollingda takrorlanmaydi
+    marshaled[0][1]()
+    assert len(alerts) == 1
+    ctrl._poll_background_status()
+    assert len(alerts) == 1
+    monitor.stop()
+
+
+
