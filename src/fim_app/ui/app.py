@@ -1270,6 +1270,8 @@ class FIMDashboard:
                 return
         except tk.TclError:
             return
+        if not isinstance(self.root, tk.Misc):
+            return
         palette = {
             "KRITIK": ("#3b1e2b", "#ff7188"),
             "YUQORI": ("#39271e", "#ffad78"),
