@@ -36,7 +36,9 @@ class _Handler(FileSystemEventHandler):
         if event.is_directory:
             self.owner._deleted_directory(event.src_path)
         else:
-            self.owner._deleted(event.src_path)
+            # Delete hodisasi debounce qilinadi: atomic-save/rename jarayonida
+            # fayl shu yo'lda qayta paydo bo'lsa, yolg'on DELETED yozilmaydi.
+            self.owner._queue("DELETED", event.src_path)
 
     def on_moved(self, event: FileSystemEvent) -> None:
         if event.is_directory:
@@ -89,6 +91,8 @@ class FileMonitor:
         self._closed = False
         self._last_seen_hashes: dict[str, str] = {}
         self._retry_counts: dict[str, int] = {}
+        # Move va worker ichidagi vaqtinchalik yo'qolishlarni farqlash uchun.
+        self._recent_moves: dict[str, float] = {}
         # Startup reconciliation va Watchdog bir hodisani parallel yuborishi mumkin.
         # Qisqa deduplikatsiya oynasi aynan bir xil audit hodisasini takror yozishni to'xtatadi.
         self._recent_events: OrderedDict[tuple[str, str, str | None], float] = OrderedDict()
@@ -555,10 +559,10 @@ class FileMonitor:
             else:
                 self._record("ERROR", path, None, details=f"Faylga kiriş ruxsati mavjud emas: {exc}")
         except FileNotFoundError:
-            self._deleted(path)
+            self._confirm_missing(path, cancel_event)
         except OSError as exc:
             if isinstance(exc, FileNotFoundError):
-                self._deleted(path)
+                self._confirm_missing(path, cancel_event)
                 return
             norm_path = self._norm_key(path)
             with self._lock:
@@ -572,6 +576,31 @@ class FileMonitor:
                 with self._lock:
                     self._retry_counts.pop(norm_path, None)
                 self._record("ERROR", path, None, details=str(exc))
+
+    def _confirm_missing(
+        self, path: str, cancel_event: threading.Event | None = None,
+    ) -> None:
+        """Fayl yo'qolishini qisqa kutishdan keyin tasdiqlaydi."""
+        cancel_event = cancel_event or self._process_cancel
+        if cancel_event.wait(max(0.25, self.debounce_seconds)):
+            return
+        norm_path = self._norm_key(path)
+        now = time.monotonic()
+        with self._lock:
+            moved_at = self._recent_moves.pop(norm_path, None)
+            # Move callback workerning FileNotFoundError holatidan oldin kelishi
+            # mumkin; bu holatda manba uchun DELETED yozuvi chiqarilmaydi.
+            if moved_at is not None and now - moved_at <= max(2.0, self.debounce_seconds * 4):
+                return
+        target = Path(path)
+        try:
+            if target.exists():
+                self._queue("MODIFIED", path)
+                return
+        except OSError as exc:
+            self._record("ERROR", path, None, details=f"Fayl mavjudligini qayta tekshirishda xato: {exc}")
+            return
+        self._deleted(path)
 
     def _deleted(self, path: str) -> None:
         resolved = os.path.abspath(os.fspath(path))
@@ -709,8 +738,16 @@ class FileMonitor:
         norm_src = self._norm_key(src)
         norm_dst = self._norm_key(dst)
         with self._lock:
+            pending_timer = self._timers.pop(src, None)
+            if pending_timer is not None:
+                pending_timer.cancel()
             self._retry_counts.pop(norm_src, None)
             old = self._last_seen_hashes.pop(norm_src, None)
+            now = time.monotonic()
+            self._recent_moves[norm_src] = now
+            for stale_path, moved_at in list(self._recent_moves.items()):
+                if now - moved_at > max(5.0, self.debounce_seconds * 10):
+                    self._recent_moves.pop(stale_path, None)
         if not self._trusted(src):
             return
         try:
