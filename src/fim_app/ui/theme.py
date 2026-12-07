@@ -1,4 +1,4 @@
-"""Integrex (FIM) Tkinter/ttk yagona to‘q rangli dizayn mavzusi, DPI mosligi va yordamchi komponentlar."""
+"""Integrex (FIM) Tkinter/ttk yagona premium to‘q rangli dizayn mavzusi."""
 from __future__ import annotations
 
 import ctypes
@@ -8,24 +8,24 @@ from tkinter import ttk
 
 
 class Palette:
-    BG = "#0a0f1c"
-    SIDEBAR = "#0d1626"
-    PANEL = "#111c2e"
-    PANEL_ALT = "#16243a"
-    CARD = "#142136"
-    BORDER = "#26364d"
-    TEXT = "#e8eff8"
-    MUTED = "#8fa3bd"
-    DIM = "#627692"
-    ACCENT = "#36c7a0"
-    BLUE = "#5b8def"
-    YELLOW = "#e8bd62"
-    RED = "#ff657a"
-    PURPLE = "#9f8eff"
+    BG = "#090d16"
+    SIDEBAR = "#0c1220"
+    PANEL = "#11192b"
+    PANEL_ALT = "#182338"
+    CARD = "#152033"
+    BORDER = "#22314a"
+    TEXT = "#eef3fb"
+    MUTED = "#94a7c4"
+    DIM = "#5f7290"
+    ACCENT = "#2dd4bf"
+    BLUE = "#60a5fa"
+    YELLOW = "#fbbf24"
+    RED = "#fb7185"
+    PURPLE = "#a78bfa"
 
 
 def enable_windows_dpi_awareness() -> None:
-    """Windows 10/11 da 100%/125%/150% DPI masshtabda shrift va oynalarni tiniq saqlaydi."""
+    """Windows 10/11 da yuqori DPI masshtabini imkon qadar jarayon darajasida yoqadi."""
     if os.name != "nt":
         return
     try:
@@ -40,119 +40,265 @@ def enable_windows_dpi_awareness() -> None:
 
 
 def configure_styles(root: tk.Tk) -> None:
+    """Barcha sahifalar uchun yagona, Windows ttk bilan mos dark style'larni sozlaydi."""
     style = ttk.Style(root)
+    # 'clam' rang va holat xaritalarini Windows native theme'dan ko'ra izchilroq qo‘llaydi.
     style.theme_use("clam")
-    style.configure(".", font=("Segoe UI", 10), background=Palette.BG, foreground=Palette.TEXT)
+    style.configure(
+        ".",
+        font=("Segoe UI", 10),
+        background=Palette.BG,
+        foreground=Palette.TEXT,
+    )
+
     style.configure(
         "Treeview",
-        background=Palette.PANEL,
-        fieldbackground=Palette.PANEL,
+        background=Palette.CARD,
+        fieldbackground=Palette.CARD,
         foreground=Palette.TEXT,
-        rowheight=32,
+        rowheight=36,
         borderwidth=0,
+        relief="flat",
         font=("Segoe UI", 9),
+        padding=(4, 3),
+    )
+    style.map(
+        "Treeview",
+        background=[("selected", "#1e3a5f")],
+        foreground=[("selected", "#ffffff")],
     )
     style.configure(
         "Treeview.Heading",
         background=Palette.PANEL_ALT,
-        foreground=Palette.MUTED,
+        foreground=Palette.TEXT,
         font=("Segoe UI Semibold", 9),
         relief="flat",
-        padding=(10, 8),
+        borderwidth=0,
+        padding=(12, 10),
     )
     style.map(
-        "Treeview",
-        background=[("selected", "#24476a")],
-        foreground=[("selected", "#ffffff")],
+        "Treeview.Heading",
+        background=[("pressed", Palette.PANEL), ("active", "#20304a")],
+        foreground=[("disabled", Palette.DIM), ("!disabled", Palette.TEXT)],
     )
+
+    button_font = ("Segoe UI Semibold", 9)
     style.configure(
         "TButton",
-        padding=(12, 8),
+        padding=(14, 9),
         background=Palette.PANEL_ALT,
         foreground=Palette.TEXT,
-        borderwidth=0,
-        focusthickness=0,
-        font=("Segoe UI Semibold", 9),
+        borderwidth=1,
+        relief="flat",
+        focusthickness=1,
+        focuscolor=Palette.BLUE,
+        font=button_font,
     )
     style.map(
         "TButton",
-        background=[("active", "#263b58"), ("disabled", "#172235")],
-        foreground=[("disabled", "#64748b")],
+        background=[
+            ("disabled", "#151e2e"),
+            ("pressed", "#0d1728"),
+            ("active", "#22324b"),
+        ],
+        foreground=[
+            ("disabled", Palette.DIM),
+            ("!disabled", Palette.TEXT),
+        ],
+        bordercolor=[
+            ("disabled", "#1b2638"),
+            ("focus", Palette.BLUE),
+            ("!focus", Palette.BORDER),
+        ],
+        relief=[("pressed", "sunken"), ("!pressed", "flat")],
     )
+
     style.configure(
         "Accent.TButton",
+        padding=(14, 9),
         background=Palette.ACCENT,
-        foreground="#071711",
-        font=("Segoe UI Semibold", 9),
-        padding=(13, 8),
+        foreground="#06201d",
+        borderwidth=1,
+        relief="flat",
+        focusthickness=1,
+        focuscolor=Palette.TEXT,
+        font=button_font,
     )
-    style.map("Accent.TButton", background=[("active", "#55d9b5")])
+    style.map(
+        "Accent.TButton",
+        background=[
+            ("disabled", "#24423f"),
+            ("pressed", "#16a895"),
+            ("active", "#5ee6d3"),
+        ],
+        foreground=[("disabled", "#718f8b"), ("!disabled", "#06201d")],
+        bordercolor=[("focus", Palette.TEXT), ("!focus", Palette.ACCENT)],
+        relief=[("pressed", "sunken"), ("!pressed", "flat")],
+    )
+
     style.configure(
         "Primary.TButton",
+        padding=(14, 9),
         background=Palette.BLUE,
-        foreground="#ffffff",
-        font=("Segoe UI Semibold", 9),
-        padding=(13, 8),
+        foreground="#07182b",
+        borderwidth=1,
+        relief="flat",
+        focusthickness=1,
+        focuscolor=Palette.TEXT,
+        font=button_font,
     )
-    style.map("Primary.TButton", background=[("active", "#739ff3")])
+    style.map(
+        "Primary.TButton",
+        background=[
+            ("disabled", "#26364b"),
+            ("pressed", "#347bc8"),
+            ("active", "#83b9ff"),
+        ],
+        foreground=[("disabled", "#8192a8"), ("!disabled", "#07182b")],
+        bordercolor=[("focus", Palette.TEXT), ("!focus", Palette.BLUE)],
+        relief=[("pressed", "sunken"), ("!pressed", "flat")],
+    )
+
     style.configure(
         "Danger.TButton",
-        background="#422333",
-        foreground="#ff9aaa",
-        font=("Segoe UI Semibold", 9),
-        padding=(12, 8),
+        padding=(14, 9),
+        background="#542638",
+        foreground="#ffdce3",
+        borderwidth=1,
+        relief="flat",
+        focusthickness=1,
+        focuscolor=Palette.RED,
+        font=button_font,
     )
-    style.map("Danger.TButton", background=[("active", "#5a2b3e")])
+    style.map(
+        "Danger.TButton",
+        background=[
+            ("disabled", "#2b202b"),
+            ("pressed", "#7b3047"),
+            ("active", "#713047"),
+        ],
+        foreground=[("disabled", "#8a6b77"), ("!disabled", "#ffdce3")],
+        bordercolor=[("focus", Palette.RED), ("!focus", "#713047")],
+        relief=[("pressed", "sunken"), ("!pressed", "flat")],
+    )
+
     style.configure(
         "TEntry",
         fieldbackground=Palette.PANEL_ALT,
+        background=Palette.PANEL_ALT,
         foreground=Palette.TEXT,
         insertcolor=Palette.TEXT,
-        padding=8,
-        borderwidth=0,
+        padding=(10, 8),
+        borderwidth=1,
+        relief="flat",
+        lightcolor=Palette.BORDER,
+        darkcolor=Palette.BORDER,
     )
+    style.map(
+        "TEntry",
+        fieldbackground=[
+            ("disabled", "#111a29"),
+            ("readonly", Palette.PANEL),
+            ("focus", "#1b2940"),
+            ("!focus", Palette.PANEL_ALT),
+        ],
+        foreground=[
+            ("disabled", Palette.DIM),
+            ("readonly", Palette.TEXT),
+            ("!disabled", Palette.TEXT),
+        ],
+        bordercolor=[("focus", Palette.ACCENT), ("!focus", Palette.BORDER)],
+        lightcolor=[("focus", Palette.ACCENT), ("!focus", Palette.BORDER)],
+        darkcolor=[("focus", Palette.ACCENT), ("!focus", Palette.BORDER)],
+    )
+
     style.configure(
         "TCombobox",
         fieldbackground=Palette.PANEL_ALT,
         background=Palette.PANEL_ALT,
         foreground=Palette.TEXT,
         arrowcolor=Palette.MUTED,
-        padding=7,
+        padding=(10, 8),
+        borderwidth=1,
+        relief="flat",
+        lightcolor=Palette.BORDER,
+        darkcolor=Palette.BORDER,
     )
     style.map(
         "TCombobox",
-        fieldbackground=[("readonly", Palette.PANEL_ALT)],
-        foreground=[("readonly", Palette.TEXT)],
+        fieldbackground=[
+            ("disabled", "#111a29"),
+            ("readonly", Palette.PANEL_ALT),
+            ("focus", "#1b2940"),
+            ("!focus", Palette.PANEL_ALT),
+        ],
+        background=[
+            ("disabled", "#111a29"),
+            ("pressed", Palette.PANEL),
+            ("active", "#22324b"),
+        ],
+        foreground=[
+            ("disabled", Palette.DIM),
+            ("readonly", Palette.TEXT),
+            ("!disabled", Palette.TEXT),
+        ],
+        arrowcolor=[
+            ("disabled", Palette.DIM),
+            ("pressed", Palette.ACCENT),
+            ("active", Palette.TEXT),
+        ],
+        bordercolor=[("focus", Palette.ACCENT), ("!focus", Palette.BORDER)],
+        lightcolor=[("focus", Palette.ACCENT), ("!focus", Palette.BORDER)],
+        darkcolor=[("focus", Palette.ACCENT), ("!focus", Palette.BORDER)],
     )
+    style.map(
+        "TCombobox",
+        selectbackground=[("readonly", "#1e3a5f")],
+        selectforeground=[("readonly", "#ffffff")],
+    )
+
     style.configure(
         "TCheckbutton",
         background=Palette.PANEL,
         foreground=Palette.TEXT,
         font=("Segoe UI", 10),
+        padding=(3, 3),
     )
-    style.map("TCheckbutton", background=[("active", Palette.PANEL)])
+    style.map(
+        "TCheckbutton",
+        background=[("active", Palette.PANEL)],
+        foreground=[("disabled", Palette.DIM), ("!disabled", Palette.TEXT)],
+    )
     style.configure(
         "TSpinbox",
         fieldbackground=Palette.PANEL_ALT,
         background=Palette.PANEL_ALT,
         foreground=Palette.TEXT,
         arrowcolor=Palette.MUTED,
-        padding=7,
+        padding=(10, 8),
     )
-    style.configure(
-        "Vertical.TScrollbar",
-        background=Palette.PANEL_ALT,
-        troughcolor=Palette.PANEL,
-        bordercolor=Palette.PANEL,
-        arrowcolor=Palette.MUTED,
-    )
-    style.configure(
-        "Horizontal.TScrollbar",
-        background=Palette.PANEL_ALT,
-        troughcolor=Palette.PANEL,
-        bordercolor=Palette.PANEL,
-        arrowcolor=Palette.MUTED,
-    )
+    for scrollbar_style in ("Vertical.TScrollbar", "Horizontal.TScrollbar"):
+        style.configure(
+            scrollbar_style,
+            background=Palette.PANEL_ALT,
+            troughcolor=Palette.BG,
+            bordercolor=Palette.BG,
+            arrowcolor=Palette.MUTED,
+            darkcolor=Palette.PANEL_ALT,
+            lightcolor=Palette.PANEL_ALT,
+            relief="flat",
+            width=12,
+        )
+        style.map(
+            scrollbar_style,
+            background=[
+                ("disabled", Palette.PANEL),
+                ("pressed", Palette.ACCENT),
+                ("active", "#314663"),
+            ],
+            arrowcolor=[("disabled", Palette.DIM), ("active", Palette.TEXT)],
+        )
+
     style.configure("TNotebook", background=Palette.BG, borderwidth=0)
     style.configure(
         "TNotebook.Tab",
@@ -160,11 +306,18 @@ def configure_styles(root: tk.Tk) -> None:
         foreground=Palette.MUTED,
         padding=(13, 9),
         font=("Segoe UI Semibold", 9),
+        borderwidth=0,
     )
     style.map(
         "TNotebook.Tab",
-        background=[("selected", Palette.PANEL), ("active", "#20334c")],
-        foreground=[("selected", Palette.ACCENT), ("active", Palette.TEXT)],
+        background=[
+            ("selected", Palette.PANEL),
+            ("active", "#20334c"),
+        ],
+        foreground=[
+            ("selected", Palette.ACCENT),
+            ("active", Palette.TEXT),
+        ],
     )
 
 
@@ -182,7 +335,7 @@ def _find_scroll_target(widget: tk.Misc | None) -> tk.Canvas | None:
 
 
 def _scroll_canvas_for_event(canvas: tk.Canvas, event) -> bool:
-    """Windows (<MouseWheel>) va Linux (<Button-4>/<Button-5>) g‘ildirak hodisasini xavfsiz aylantiradi."""
+    """Windows (<MouseWheel>) va Linux (<Button-4>/<Button-5>) g‘ildiragini aylantiradi."""
     try:
         if not canvas.winfo_exists() or not canvas.winfo_ismapped():
             return False
@@ -230,7 +383,7 @@ def install_scroll_router(root: tk.Misc) -> None:
 
 
 def register_scrollable_canvas(canvas: tk.Canvas, inner: tk.Frame) -> None:
-    """Canvas va uning ichki konteynerini global skroll yo‘naltiruvchisiga bog‘laydi."""
+    """Canvas va ichki konteynerni global skroll yo‘naltiruvchisiga bog‘laydi."""
     canvas._integrex_scroll_canvas = canvas
     canvas._integrex_scroll_inner = inner
     inner._integrex_scroll_canvas = canvas
@@ -238,7 +391,7 @@ def register_scrollable_canvas(canvas: tk.Canvas, inner: tk.Frame) -> None:
 
 
 def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
-    """Sahifani katta oynada to‘liq cho‘ziladigan, kichik ekran/DPI da esa scroll qilinadigan qiladi."""
+    """Sahifani oynaga mos cho‘zadi va zarur bo‘lsa vertikal scroll beradi."""
     parent.grid_rowconfigure(0, weight=1)
     parent.grid_columnconfigure(0, weight=1)
 
@@ -253,6 +406,8 @@ def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
     window_id = canvas.create_window((0, 0), window=inner, anchor="nw")
 
     def _sync_scroll(_event=None) -> None:
+        if not canvas.winfo_exists() or not inner.winfo_exists():
+            return
         c_w = canvas.winfo_width()
         c_h = canvas.winfo_height()
         if c_w <= 1 or c_h <= 1:
@@ -262,16 +417,17 @@ def create_scrollable_page(parent: tk.Frame) -> tk.Frame:
         canvas.itemconfigure(window_id, width=c_w, height=target_h)
         canvas.configure(scrollregion=(0, 0, c_w, target_h))
         if req_h > c_h + 2:
-            vscroll.grid()
+            if not vscroll.winfo_manager():
+                vscroll.grid()
         else:
-            vscroll.grid_remove()
+            if vscroll.winfo_manager():
+                vscroll.grid_remove()
             canvas.yview_moveto(0.0)
 
-    canvas.bind("<Configure>", _sync_scroll)
-    inner.bind("<Configure>", _sync_scroll)
+    canvas.bind("<Configure>", _sync_scroll, add="+")
+    inner.bind("<Configure>", _sync_scroll, add="+")
     register_scrollable_canvas(canvas, inner)
     return inner
-
 
 
 def create_page_header(
@@ -283,31 +439,62 @@ def create_page_header(
     badge_fg: str = Palette.ACCENT,
 ) -> tk.Frame:
     header = tk.Frame(parent, bg=Palette.BG)
-    header.pack(fill="x", pady=(0, 12))
+    header.pack(fill="x", pady=(0, 14))
+
     left = tk.Frame(header, bg=Palette.BG)
     left.pack(side="left", fill="x", expand=True)
+
     tk.Label(
-        left, text=eyebrow, bg=Palette.BG, fg=Palette.ACCENT,
+        left,
+        text=eyebrow,
+        bg=Palette.BG,
+        fg=Palette.ACCENT,
         font=("Segoe UI Semibold", 8),
     ).pack(anchor="w")
     tk.Label(
-        left, text=title, bg=Palette.BG, fg=Palette.TEXT,
-        font=("Segoe UI Semibold", 17),
-    ).pack(anchor="w", pady=(2, 2))
+        left,
+        text=title,
+        bg=Palette.BG,
+        fg=Palette.TEXT,
+        font=("Segoe UI Semibold", 19),
+        justify="left",
+        anchor="w",
+    ).pack(anchor="w", pady=(3, 5))
+
     subtitle_label = tk.Label(
-        left, text=subtitle, bg=Palette.BG, fg=Palette.MUTED,
-        font=("Segoe UI", 9), justify="left", wraplength=760,
+        left,
+        text=subtitle,
+        bg=Palette.BG,
+        fg=Palette.MUTED,
+        font=("Segoe UI", 9, "normal"),
+        justify="left",
+        anchor="w",
+        wraplength=760,
     )
     subtitle_label.pack(anchor="w", fill="x")
     left.bind(
         "<Configure>",
-        lambda e: subtitle_label.configure(wraplength=max(280, e.width - 16)),
+        lambda event: subtitle_label.configure(wraplength=max(180, event.width - 12)),
+        add="+",
     )
+
     if badge_text:
+        badge = tk.Frame(
+            header,
+            bg=Palette.PANEL_ALT,
+            highlightbackground=Palette.BORDER,
+            highlightthickness=1,
+        )
+        badge.pack(side="right", anchor="n", padx=(10, 0), pady=(4, 0))
         tk.Label(
-            header, text=badge_text, bg=Palette.PANEL_ALT, fg=badge_fg,
-            padx=10, pady=5, font=("Segoe UI Semibold", 8),
-        ).pack(side="right", anchor="n", padx=(10, 0), pady=(4, 0))
+            badge,
+            text=badge_text,
+            bg=Palette.PANEL_ALT,
+            fg=badge_fg or Palette.MUTED,
+            padx=10,
+            pady=5,
+            font=("Segoe UI Semibold", 8),
+        ).pack()
     return header
 
 
@@ -320,11 +507,11 @@ def create_metric_card(
     column: int,
     total_columns: int = 4,
     *,
-    font_size: int = 16,
+    font_size: int = 20,
 ) -> tk.Label:
     card = tk.Frame(
         parent,
-        bg=Palette.PANEL,
+        bg=Palette.CARD,
         highlightbackground=Palette.BORDER,
         highlightthickness=1,
     )
@@ -334,28 +521,61 @@ def create_metric_card(
         sticky="nsew",
         padx=(0 if column == 0 else 5, 5 if column < total_columns - 1 else 0),
     )
-    tk.Frame(card, bg=accent, height=3).pack(fill="x")
+
+    accent_bar = tk.Frame(card, bg=accent, width=4)
+    accent_bar.pack(side="left", fill="y")
+    content = tk.Frame(card, bg=Palette.CARD)
+    content.pack(side="left", fill="both", expand=True, padx=16, pady=12)
+
     tk.Label(
-        card, text=title, bg=Palette.PANEL, fg=Palette.MUTED,
-        font=("Segoe UI Semibold", 8),
-    ).pack(anchor="w", padx=12, pady=(8, 3))
-    label = tk.Label(
-        card, text=value, bg=Palette.PANEL, fg=Palette.TEXT,
-        font=("Segoe UI Semibold", font_size), anchor="w", justify="left", wraplength=240,
+        content,
+        text=title,
+        bg=Palette.CARD,
+        fg=Palette.MUTED,
+        font=("Segoe UI Semibold", 9),
+        anchor="w",
+        justify="left",
+        wraplength=240,
+    ).pack(anchor="w", fill="x", pady=(0, 3))
+
+    value_label = tk.Label(
+        content,
+        text=value,
+        bg=Palette.CARD,
+        fg=Palette.TEXT,
+        font=("Segoe UI Semibold", font_size),
+        anchor="w",
+        justify="left",
+        wraplength=240,
     )
-    label.pack(anchor="w", fill="x", padx=12)
-    card.bind(
-        "<Configure>",
-        lambda e, target_lbl=label: target_lbl.configure(wraplength=max(120, e.width - 24)),
-    )
-    tk.Label(
-        card, text=subtitle, bg=Palette.PANEL, fg=Palette.DIM,
+    value_label.pack(anchor="w", fill="x")
+
+    subtitle_label = tk.Label(
+        content,
+        text=subtitle,
+        bg=Palette.CARD,
+        fg=Palette.DIM,
         font=("Segoe UI", 8),
-    ).pack(anchor="w", padx=12, pady=(3, 8))
-    return label
+        anchor="w",
+        justify="left",
+        wraplength=240,
+    )
+    subtitle_label.pack(anchor="w", fill="x", pady=(3, 0))
+
+    def _fit_text(event) -> None:
+        width = max(100, event.width - 2)
+        for label in (value_label, subtitle_label):
+            label.configure(wraplength=width)
+
+    content.bind("<Configure>", _fit_text, add="+")
+    return value_label
 
 
-def create_card_panel(parent: tk.Widget, padding_x: int = 14, padding_y: int = 12) -> tuple[tk.Frame, tk.Frame]:
+def create_card_panel(
+    parent: tk.Widget,
+    padding_x: int = 18,
+    padding_y: int = 16,
+) -> tuple[tk.Frame, tk.Frame]:
     outer = tk.Frame(
         parent,
         bg=Palette.PANEL,
