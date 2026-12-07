@@ -904,3 +904,130 @@ def test_ui_controller_file_selection_overwrite_guard_restore_consent_and_event_
     assert any("yaxlitligi tasdiqlanmadi" in t.lower() for t, _m in tampered_warnings)
 
 
+
+
+
+def test_windows_folder_root_metadata_preserves_original_case_and_reopens(tmp_path: Path) -> None:
+    db = _make_db(tmp_path)
+    watched = tmp_path / "MiXeD_Watched_Root"
+    watched.mkdir()
+    item = watched / "Payload.TXT"
+    item.write_text("baseline", encoding="utf-8")
+
+    db.replace_baseline([_file_record(item)], root=watched)
+
+    scope_type, stored_root = db.get_baseline_scope()
+    assert scope_type == "folder"
+    assert stored_root == str(watched.resolve())
+    assert db.verify_baseline_integrity()
+    reopened = Database(db.database_path, BaselineIntegrity(tmp_path / "hmac.key"))
+    assert reopened.verify_baseline_integrity()
+    assert reopened.get_baseline_scope() == ("folder", str(watched.resolve()))
+
+
+def test_windows_path_comparison_is_case_insensitive(tmp_path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows yo‘llarining case-insensitive semantikasi Windows runner’da tekshiriladi")
+    watched = tmp_path / "MiXeD_Watched_Root"
+    watched.mkdir()
+    differently_cased = str(watched.resolve()).swapcase()
+    assert Database._path_key(watched) == Database._path_key(differently_cased)
+
+
+def test_ui_restores_actual_folder_case_and_preserves_missing_saved_scope(tmp_path: Path, monkeypatch) -> None:
+    pytest.importorskip("tkinter")
+    from fim_app.ui.app import FIMDashboard
+
+    class FakeVar:
+        def __init__(self) -> None:
+            self.value = ""
+        def set(self, value: str) -> None:
+            self.value = value
+
+    db = _make_db(tmp_path)
+    watched = tmp_path / "MiXeD_Restore_Folder"
+    watched.mkdir()
+    item = watched / "file.txt"
+    item.write_text("ok", encoding="utf-8")
+    db.replace_baseline([_file_record(item)], root=watched)
+
+    dashboard = FIMDashboard.__new__(FIMDashboard)
+    dashboard.database = db
+    dashboard.folder = FakeVar()
+    dashboard.status = FakeVar()
+    dashboard._safe_after = lambda _delay, callback: callback()
+    dashboard._selection_mode = "files"
+    dashboard._selected_files = ["stale-file"]
+    dashboard._selection_display = "stale-file"
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr("fim_app.ui.app.messagebox.showwarning",
+                        lambda title, message, **_kwargs: warnings.append((title, message)))
+
+    dashboard._restore_baseline_selection_state()
+    assert dashboard._resolve_ui_target_selection() == ("folder", str(watched.resolve()))
+    assert dashboard.folder.value == str(watched.resolve())
+    assert dashboard._selected_files == []
+    assert not warnings
+
+    item.unlink()
+    watched.rmdir()
+    dashboard_missing = FIMDashboard.__new__(FIMDashboard)
+    dashboard_missing.database = db
+    dashboard_missing.folder = FakeVar()
+    dashboard_missing.status = FakeVar()
+    dashboard_missing._safe_after = lambda _delay, callback: callback()
+    dashboard_missing._selection_mode = "files"
+    dashboard_missing._selected_files = ["stale-file"]
+    dashboard_missing._selection_display = "stale-file"
+    dashboard_missing._restore_baseline_selection_state()
+    assert dashboard_missing._resolve_ui_target_selection() == ("folder", str(watched.resolve()))
+    assert dashboard_missing.folder.value == str(watched.resolve())
+    assert warnings and "jildi mavjud emas" in warnings[-1][0].lower()
+
+
+def test_legacy_lowercase_folder_metadata_remains_hmac_valid_and_restores_disk_case(tmp_path: Path) -> None:
+    pytest.importorskip("tkinter")
+    from fim_app.ui.app import FIMDashboard
+
+    class FakeVar:
+        def __init__(self) -> None:
+            self.value = ""
+        def set(self, value: str) -> None:
+            self.value = value
+
+    db = _make_db(tmp_path)
+    watched = tmp_path / "Legacy_MiXeD_Folder"
+    watched.mkdir()
+    item = watched / "legacy.txt"
+    item.write_text("legacy", encoding="utf-8")
+    db.replace_baseline([_file_record(item)], root=watched)
+
+    # Old release stored normcase(root); emulate that signed legacy context.
+    legacy_root = str(watched.resolve()).lower()
+    with db._connect() as connection:
+        records = db._records(connection)
+        legacy_signature = db.integrity.sign_value(records, context={"root": legacy_root})
+        connection.execute(
+            "UPDATE security_metadata SET value=? WHERE key='baseline_root'", (legacy_root,)
+        )
+        connection.execute(
+            "UPDATE security_metadata SET value=? WHERE key='baseline_hmac'", (legacy_signature,)
+        )
+
+    assert db.verify_baseline_integrity()
+    assert db.get_baseline_scope() == ("folder", legacy_root)
+
+    dashboard = FIMDashboard.__new__(FIMDashboard)
+    dashboard.database = db
+    dashboard.folder = FakeVar()
+    dashboard.status = FakeVar()
+    dashboard._safe_after = lambda _delay, callback: callback()
+    dashboard._selection_mode = "files"
+    dashboard._selected_files = []
+    dashboard._selection_display = ""
+    dashboard._restore_baseline_selection_state()
+
+    assert dashboard._resolve_ui_target_selection() == ("folder", str(watched.resolve()))
+    # UI display recovery must not rewrite signed legacy metadata or HMAC.
+    assert db.get_baseline_scope() == ("folder", legacy_root)
+    assert db.verify_baseline_integrity()
