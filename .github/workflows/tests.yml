@@ -69,6 +69,10 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m pytest -q -rs tests/test_ui_structure.py::UIStructureTests::test_dashboard_smoke_navigation_across_all_nine_screens
+      - name: Run complete UI structure tests
+        env:
+          PYTHONPATH: src
+        run: python -m pytest tests/test_ui_structure.py -v
       - name: Run full test suite with skip reasons
         env:
           PYTHONPATH: src
