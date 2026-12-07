@@ -365,7 +365,10 @@ class UIStructureTests(unittest.TestCase):
             try:
                 app = FIMDashboard(db)
             except tk.TclError as exc:
-                pytest.skip(f"Grafik displey mavjud emas: {exc}")
+                error_text = str(exc).lower()
+                if "no display name" in error_text or "couldn't connect to display" in error_text:
+                    pytest.skip(f"Grafik displey mavjud emas: {exc}")
+                raise
 
             try:
                 self.assertEqual(len(app.screens), 9)
