@@ -168,7 +168,7 @@ def _read_tail_lines(path: Path, max_bytes: int = 262144) -> list[str]:
     if max_bytes <= 0:
         raise ValueError("max_bytes musbat bo‘lishi kerak")
     with path.open("rb") as stream:
-        stream.seek(0, os.SEEK_END)
+        stream.seek(0, 2)
         size = stream.tell()
         start = max(0, size - max_bytes)
         stream.seek(start)
