@@ -18,6 +18,7 @@ from typing import Any
 from fim_app.background import (
     FILES_SCOPE_SENTINEL,
     WORKER_LOG,
+    _read_tail_lines,
     background_worker_status,
     last_worker_error_line,
     start_background_worker,
@@ -1359,6 +1360,15 @@ class FIMDashboard:
         except (AttributeError, TypeError, ValueError, tk.TclError):
             scroll_top = None
 
+        monitor_scroll_top: float | None = None
+        if hasattr(self, "monitor_table"):
+            try:
+                monitor_yview = self.monitor_table.yview()
+                if monitor_yview:
+                    monitor_scroll_top = float(monitor_yview[0])
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                monitor_scroll_top = None
+
         for item in self.table.get_children():
             self.table.delete(item)
         if hasattr(self, "dashboard_events_table"):
@@ -1449,10 +1459,15 @@ class FIMDashboard:
                     self.table.focus(restored_iid)
             except tk.TclError:
                 pass
-        if scroll_top is not None and hasattr(self.table, "yview_moveto"):
+        if visible_count > 0 and scroll_top is not None and hasattr(self.table, "yview_moveto"):
             try:
-                self.table.yview_moveto(scroll_top)
-            except tk.TclError:
+                self.table.yview_moveto(min(max(scroll_top, 0.0), 1.0))
+            except (AttributeError, TypeError, tk.TclError):
+                pass
+        if events and monitor_scroll_top is not None and hasattr(self, "monitor_table"):
+            try:
+                self.monitor_table.yview_moveto(min(max(monitor_scroll_top, 0.0), 1.0))
+            except (AttributeError, TypeError, tk.TclError):
                 pass
         self._update_event_inspector()
 
@@ -1715,6 +1730,20 @@ class FIMDashboard:
     def _refresh_monitor_feed(self) -> None:
         if not hasattr(self, "monitor_table"):
             return
+        previous_selection: tuple | None = None
+        previous_scroll: float | None = None
+        try:
+            selected = self.monitor_table.selection()
+            if selected:
+                previous_selection = tuple(self.monitor_table.item(selected[0], "values") or ())
+        except (AttributeError, TypeError, tk.TclError):
+            previous_selection = None
+        try:
+            current_yview = self.monitor_table.yview()
+            if current_yview:
+                previous_scroll = float(current_yview[0])
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            previous_scroll = None
         for item in self.monitor_table.get_children():
             self.monitor_table.delete(item)
         try:
@@ -1723,6 +1752,7 @@ class FIMDashboard:
             err_msg = f"Jurnalni o‘qib bo‘lmadi: {exc}"
             self.monitor_table.insert("", "end", values=("—", "JURNAL XATOSI", "JIDDIY", err_msg, "—"), tags=("critical",))
             return
+        restored_iid = None
         for event in events:
             digest = event.get("new_sha256") or "—"
             event_type = event.get("event_type", "")
@@ -1736,12 +1766,23 @@ class FIMDashboard:
             unsigned_suffix = " [ESKI YOZUV, IMZOSIZ]" if event.get("integrity_status") == "Eski yozuv — imzosiz" else ""
             event_type_label = self._event_label(event_type) + unsigned_suffix
             risk_label = self._risk_label(risk)
-            self.monitor_table.insert(
-                "",
-                "end",
-                values=(event.get("created_at", ""), event_type_label, risk_label, event.get("path", ""), digest),
-                tags=(risk_tag,),
-            )
+            values = (event.get("created_at", ""), event_type_label, risk_label, event.get("path", ""), digest)
+            iid = self.monitor_table.insert("", "end", values=values, tags=(risk_tag,))
+            if previous_selection is not None and tuple(values) == previous_selection:
+                restored_iid = iid
+
+        if events and restored_iid is not None and hasattr(self.monitor_table, "selection_set"):
+            try:
+                self.monitor_table.selection_set(restored_iid)
+                if hasattr(self.monitor_table, "focus"):
+                    self.monitor_table.focus(restored_iid)
+            except (AttributeError, tk.TclError):
+                pass
+        if events and previous_scroll is not None and hasattr(self.monitor_table, "yview_moveto"):
+            try:
+                self.monitor_table.yview_moveto(min(max(previous_scroll, 0.0), 1.0))
+            except (AttributeError, TypeError, tk.TclError):
+                pass
 
     def _refresh_monitor_page(self, *, refresh_feed: bool = True) -> None:
         if not hasattr(self, "mon_card_local"):
@@ -1766,7 +1807,7 @@ class FIMDashboard:
             content = "XAVFSIZLIK XATOSI: worker.log ramziy havola yoki maxsus yo‘naltirilgan manzilda joylashgan."
         else:
             try:
-                lines = WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = _read_tail_lines(WORKER_LOG)
                 content = "\n".join(lines[-150:]) if lines else "worker.log fayli bo‘sh."
             except OSError as exc:
                 content = f"worker.log faylini o‘qishda xato: {exc}"
