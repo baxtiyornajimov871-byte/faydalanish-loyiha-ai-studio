@@ -5,6 +5,7 @@ import csv
 import os
 import tempfile
 from pathlib import Path
+from fim_app.core.hash_engine import has_reparse_component
 from fim_app.storage.database import Database
 from fim_app.core.risk import classify_event_risk
 
@@ -28,9 +29,11 @@ class ReportExporter:
         target = Path(os.path.abspath(os.path.expanduser(os.fspath(destination))))
         if target.exists() and target.is_dir():
             raise IsADirectoryError(f"Hisobot manzili katalog: {target}")
-        if target.is_symlink():
-            raise OSError(f"Hisobot manzili symlink bölişi mumkin emas: {target}")
+        if has_reparse_component(target):
+            raise PermissionError(f"Hisobot manzili yoki ota katalogi ramziy havola/reparse bölişi mumkin emas: {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
+        if has_reparse_component(target):
+            raise PermissionError(f"Hisobot manzili maxsus yönaltirilgan manzilga almaştirildi: {target}")
         fd, temporary_name = tempfile.mkstemp(
             prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
         )
@@ -101,6 +104,8 @@ class ReportExporter:
                     })
                 stream.flush()
                 os.fsync(stream.fileno())
+            if has_reparse_component(target):
+                raise PermissionError(f"Hisobot manzili yoziş vaqtida maxsus yönaltirilgan manzilga almaştirildi: {target}")
             os.replace(temporary, target)
         finally:
             temporary.unlink(missing_ok=True)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import getpass
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import socket
 import subprocess
@@ -122,7 +123,12 @@ def _worker_logger() -> logging.Logger:
     _validate_control_path(WORKER_LOG)
     logger = logging.getLogger("fim.worker")
     if not logger.handlers:
-        handler = logging.FileHandler(WORKER_LOG, encoding="utf-8")
+        handler = RotatingFileHandler(
+            WORKER_LOG,
+            maxBytes=2 * 1024 * 1024,
+            backupCount=3,
+            encoding="utf-8",
+        )
         handler.setFormatter(logging.Formatter("%(asctime)s | %(levelname)s | %(message)s"))
         logger.addHandler(handler)
         _restrict_acl(WORKER_LOG)
@@ -130,12 +136,24 @@ def _worker_logger() -> logging.Logger:
     return logger
 
 
+def _read_tail_lines(path: Path, max_bytes: int = 262144) -> list[str]:
+    """Katta log fayllarini xotiraga to‘liq yuklamasdan oxirgi qatorlarni xavfsiz o‘qiydi."""
+    size = path.stat().st_size
+    if size <= max_bytes:
+        return path.read_text(encoding="utf-8", errors="replace").splitlines()
+    with path.open("rb") as stream:
+        stream.seek(max(0, size - max_bytes))
+        chunk = stream.read()
+    lines = chunk.decode("utf-8", errors="replace").splitlines()
+    return lines[1:] if len(lines) > 1 else lines
+
+
 def last_worker_error_line() -> str | None:
     """worker.log faylidan oxirgi aniq ERROR sababini xavfsiz ajratib oladi."""
     try:
         if not WORKER_LOG.is_file() or has_reparse_component(WORKER_LOG):
             return None
-        lines = WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _read_tail_lines(WORKER_LOG)
     except OSError:
         return None
     for line in reversed(lines):

@@ -74,3 +74,35 @@ def test_csv_export_does_not_expose_untranslated_event_codes(tmp_path: Path) -> 
     with destination.open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert rows[0]["Hodisa turi"] == "BOŞQA HODISA"
+
+
+def test_csv_export_rejects_symlink_destination_and_parent(tmp_path: Path) -> None:
+    import pytest
+
+    database = Database(tmp_path / "fim.db", BaselineIntegrity(tmp_path / "secret.key"))
+    database.initialize()
+    database.add_event("CREATED", str(tmp_path / "doc.txt"))
+
+    real_file = tmp_path / "real.csv"
+    real_file.write_text("do-not-overwrite", encoding="utf-8")
+    link_file = tmp_path / "link.csv"
+
+    real_dir = tmp_path / "real_dir"
+    real_dir.mkdir()
+    link_dir = tmp_path / "link_dir"
+
+    try:
+        link_file.symlink_to(real_file)
+        link_dir.symlink_to(real_dir, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink yaratish ushbu muhitda qo‘llab-quvvatlanmaydi")
+
+    exporter = ReportExporter(database)
+    with pytest.raises(PermissionError):
+        exporter.export_csv(link_file)
+    assert real_file.read_text(encoding="utf-8") == "do-not-overwrite"
+
+    with pytest.raises(PermissionError):
+        exporter.export_csv(link_dir / "nested.csv")
+    assert not (real_dir / "nested.csv").exists()
+

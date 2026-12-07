@@ -828,4 +828,63 @@ def test_worker_thread_monitor_dispatches_through_safe_after_and_scan_done_dedup
     monitor.stop()
 
 
+def test_worker_logger_uses_rotation_and_tail_reads_bound_large_logs(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import logging
+    from logging.handlers import RotatingFileHandler
+
+    log_path = tmp_path / "worker.log"
+    monkeypatch.setattr(background, "APP_DATA_DIR", tmp_path)
+    monkeypatch.setattr(background, "WORKER_LOG", log_path)
+
+    worker_logger = logging.getLogger("fim.worker")
+    old_handlers = list(worker_logger.handlers)
+    worker_logger.handlers.clear()
+    try:
+        configured = background._worker_logger()
+        assert len(configured.handlers) == 1
+        handler = configured.handlers[0]
+        assert isinstance(handler, RotatingFileHandler)
+        assert handler.maxBytes == 2 * 1024 * 1024
+        assert handler.backupCount == 3
+    finally:
+        for h in list(worker_logger.handlers):
+            h.close()
+        worker_logger.handlers.clear()
+        worker_logger.handlers.extend(old_handlers)
+
+    filler = "2026-01-01 00:00:00 | INFO | Oddiy fon qaydi\n" * 8000  # ~360 KiB > 256 KiB tail window
+    log_path.write_text(
+        filler + "2026-01-01 00:01:00 | ERROR | Oxirgi xavfsizlik xatosi\n",
+        encoding="utf-8",
+    )
+    tail_lines = background._read_tail_lines(log_path, max_bytes=4096)
+    assert len(tail_lines) < 200
+    assert background.last_worker_error_line() == "Oxirgi xavfsizlik xatosi"
+
+
+def test_refresh_events_and_monitor_feed_preserve_scroll_yview(
+    tmp_path: Path, monkeypatch
+) -> None:
+    ctrl, ui_db, _bg_db, tracked, _alerts, _scheduled, _mod = _make_background_ui_harness(
+        tmp_path, monkeypatch
+    )
+    ui_db.add_event("BASELINE_CREATED", str(tracked.resolve()), details="Etalon")
+    ui_db.add_event("MODIFIED", str(tracked.resolve()), old_sha256="1" * 64, new_sha256="2" * 64)
+
+    table_scroll_calls: list[float] = []
+    monitor_scroll_calls: list[float] = []
+
+    ctrl.table.yview = lambda: (0.42, 0.92)
+    ctrl.table.yview_moveto = lambda fraction: table_scroll_calls.append(fraction)
+    ctrl.monitor_table.yview = lambda: (0.35, 0.85)
+    ctrl.monitor_table.yview_moveto = lambda fraction: monitor_scroll_calls.append(fraction)
+
+    ctrl._refresh_events()
+    assert table_scroll_calls == [0.42]
+    assert monitor_scroll_calls == [0.35]
+
+    ctrl._refresh_monitor_feed()
+    assert monitor_scroll_calls == [0.35, 0.35]
 

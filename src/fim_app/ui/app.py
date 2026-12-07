@@ -17,6 +17,7 @@ from typing import Any
 from fim_app.background import (
     FILES_SCOPE_SENTINEL,
     WORKER_LOG,
+    _read_tail_lines,
     background_worker_status,
     last_worker_error_line,
     start_background_worker,
@@ -1114,6 +1115,23 @@ class FIMDashboard:
         except (AttributeError, TypeError, ValueError, tk.TclError):
             selected_event_id = None
 
+        table_yview: float | None = None
+        if hasattr(self.table, "yview") and hasattr(self.table, "yview_moveto"):
+            try:
+                view = self.table.yview()
+                if view:
+                    table_yview = float(view[0])
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                table_yview = None
+        monitor_yview: float | None = None
+        if hasattr(self, "monitor_table") and hasattr(self.monitor_table, "yview") and hasattr(self.monitor_table, "yview_moveto"):
+            try:
+                mon_view = self.monitor_table.yview()
+                if mon_view:
+                    monitor_yview = float(mon_view[0])
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                monitor_yview = None
+
         for item in self.table.get_children():
             self.table.delete(item)
         if hasattr(self, "dashboard_events_table"):
@@ -1203,6 +1221,16 @@ class FIMDashboard:
                 if hasattr(self.table, "focus"):
                     self.table.focus(restored_iid)
             except tk.TclError:
+                pass
+        if visible_count > 0 and table_yview is not None and table_yview > 0.0:
+            try:
+                self.table.yview_moveto(min(max(table_yview, 0.0), 1.0))
+            except (AttributeError, tk.TclError):
+                pass
+        if monitor_yview is not None and monitor_yview > 0.0 and hasattr(self, "monitor_table"):
+            try:
+                self.monitor_table.yview_moveto(min(max(monitor_yview, 0.0), 1.0))
+            except (AttributeError, tk.TclError):
                 pass
         self._update_event_inspector()
 
@@ -1465,6 +1493,14 @@ class FIMDashboard:
     def _refresh_monitor_feed(self) -> None:
         if not hasattr(self, "monitor_table"):
             return
+        monitor_yview: float | None = None
+        if hasattr(self.monitor_table, "yview") and hasattr(self.monitor_table, "yview_moveto"):
+            try:
+                view = self.monitor_table.yview()
+                if view:
+                    monitor_yview = float(view[0])
+            except (AttributeError, TypeError, ValueError, tk.TclError):
+                monitor_yview = None
         for item in self.monitor_table.get_children():
             self.monitor_table.delete(item)
         try:
@@ -1492,6 +1528,11 @@ class FIMDashboard:
                 values=(event.get("created_at", ""), event_type_label, risk_label, event.get("path", ""), digest),
                 tags=(risk_tag,),
             )
+        if events and monitor_yview is not None and monitor_yview > 0.0:
+            try:
+                self.monitor_table.yview_moveto(min(max(monitor_yview, 0.0), 1.0))
+            except (AttributeError, tk.TclError):
+                pass
 
     def _refresh_monitor_page(self, *, refresh_feed: bool = True) -> None:
         if not hasattr(self, "mon_card_local"):
@@ -1516,7 +1557,7 @@ class FIMDashboard:
             content = "XAVFSIZLIK XATOSI: worker.log ramziy havola yoki maxsus yo‘naltirilgan manzilda joylashgan."
         else:
             try:
-                lines = WORKER_LOG.read_text(encoding="utf-8", errors="replace").splitlines()
+                lines = _read_tail_lines(WORKER_LOG)
                 content = "\n".join(lines[-150:]) if lines else "worker.log fayli bo‘sh."
             except OSError as exc:
                 content = f"worker.log faylini o‘qishda xato: {exc}"
